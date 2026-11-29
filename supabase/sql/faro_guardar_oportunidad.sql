@@ -55,6 +55,23 @@ begin
   if v_id is null then
     raise exception 'No se pudo guardar oportunidad';
   end if;
+  -- Serialize history checks using the opportunity row lock.
+  perform 1 from public.oportunidades where id=v_id for update;
+  if exists (
+    select 1 from public.cambios_oportunidad
+    where oportunidad_id=v_id and huella_cambio=p_huella
+      and datos_cambio is distinct from p_registro->'datos_originales'
+  ) then
+    if exists (
+      select 1 from public.cambios_oportunidad
+      where oportunidad_id=v_id and fecha_cambio_fuente=v_cambio
+        and datos_cambio=p_registro->'datos_originales'
+    ) then
+      return v_id;
+    end if;
+    p_huella := encode(sha256(convert_to(p_huella || ':' ||
+      (p_registro->'datos_originales')::text, 'UTF8')), 'hex');
+  end if;
   insert into public.cambios_oportunidad
     (oportunidad_id,fecha_cambio_fuente,estado_nuevo,huella_cambio,datos_cambio)
   values
