@@ -1,0 +1,26 @@
+name: FARO - Pruebas motor de alertas
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - motor_alertas.py
+      - test_motor_alertas.py
+      - .github/workflows/pruebas_motor_alertas.yml
+permissions:
+  contents: read
+concurrency:
+  group: faro-pruebas-alertas
+  cancel-in-progress: false
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Pruebas sin credenciales ni API
+        run: |
+          python -m py_compile motor_alertas.py
+          python -m unittest -v test_motor_alertas.py
