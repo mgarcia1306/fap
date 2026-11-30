@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   piloto:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Ejecutar piloto controlado FARO 20261130'
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Validar cache y reporte del piloto sin nuevas consultas'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -31,9 +31,14 @@ jobs:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
-          ENRIQUECER: ${{ inputs.enriquecer || github.event_name == 'push' }}
+          ENRIQUECER: ${{ inputs.enriquecer }}
         run: |
-          printf '%s\n' 'ID,PLAN,ESTADO,REGION,COMPRAS_AGILES,UNSPSC' 'FICTICIA-MATERIALES,Premium,Activo,14,TRUE,30' > "$RUNNER_TEMP/piloto.csv"
+          printf '%s\n' 'ID,PLAN,ESTADO,REGION,COMPRAS_AGILES,UNSPSC' 'FICTICIA-MATERIALES,Premium,Activo,14,TRUE,30|3116' > "$RUNNER_TEMP/piloto.csv"
           args=()
           if [[ "$ENRIQUECER" == "true" ]]; then args+=(--enriquecer --encolar); fi
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then args=(--limite 0 --encolar); fi
           python motor_alertas.py --region 14 --perfiles "$RUNNER_TEMP/piloto.csv" --borradores "$RUNNER_TEMP/correos" "${args[@]}"
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            python motor_alertas.py --region 14 --perfiles "$RUNNER_TEMP/piloto.csv" --limite 0 --encolar > "$RUNNER_TEMP/repeticion.json"
+            python -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"]); r=json.loads((p/"repeticion.json").read_text()); assert r["consultas"]==r["encoladas"]==0; assert list((p/"correos").glob("*.eml")); print("Repetición sin duplicados y borrador verificado")'
+          fi

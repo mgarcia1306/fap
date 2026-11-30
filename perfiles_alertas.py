@@ -30,7 +30,7 @@ def leer_perfiles(archivo,hoy=None):
     lector = csv.DictReader(archivo)
     campos = set(lector.fieldnames or [])
     for alternativas in ({"ID","RUT"},{"ESTADO","ACTIVO"},{"PLAN","PLAN_ACTIVO"},
-                         {"COMPRAS_AGILES"},{"REGION"},{"CODIGO_PRODUCTO","UNSPSC"}):
+                         {"REGION","COBERTURA"},{"CODIGO_PRODUCTO","UNSPSC","PRODUCTOS_SERVICIOS"}):
         if not campos.intersection(alternativas):
             raise ValueError("Falta columna CLIENTES: "+"/".join(sorted(alternativas)))
     for fila in lector:
@@ -54,19 +54,29 @@ def leer_perfiles(archivo,hoy=None):
                     vigente = False
         if not vigente:
             continue
-        regiones = lista(normalizar(valor("REGION")))
+        cobertura = valor("COBERTURA")
+        if cobertura.startswith("["):
+            import json
+            valores = json.loads(cobertura)
+            if not isinstance(valores,list):
+                raise ValueError("COBERTURA inválida")
+            cobertura = ",".join(map(str,valores)) or "todas"
+        regiones = lista(normalizar(cobertura or valor("REGION")))
         todas = regiones == ["todas"]
         if not todas and (not regiones or any(not x.isdigit() or not 1<=int(x)<=16 for x in regiones)):
             raise ValueError("REGION inválida")
         plan = normalizar(valor("PLAN","PLAN_ACTIVO"))
-        if plan == "prueba gratuita":
+        if plan in ("prueba gratuita","gratuito"):
             plan = "prueba"
         codigos = lista(valor("CODIGO_PRODUCTO","UNSPSC"))
-        if not valor("RUT","ID") or plan not in ("prueba","pro","premium") or not codigos or any(
+        terminos = lista(valor("PRODUCTOS_SERVICIOS"))
+        if not valor("RUT","ID") or plan not in ("prueba","pro","premium") or not (codigos or terminos) or any(
                 not re.fullmatch(r"(?:[0-9]{2}){1,4}",x) for x in codigos):
             raise ValueError("Perfil comercial incompleto")
-        perfiles.append(dict(id=valor("RUT","ID"),activo=True,plan=plan,regiones=[] if todas else
-                             list(map(int,regiones)),unspsc=codigos,excluir=lista(valor("EXCLUIR"))))
+        identidad = re.sub(r"[.\s-]","",valor("RUT")).upper() if valor("RUT") else valor("ID")
+        perfiles.append(dict(id=identidad,activo=True,plan=plan,regiones=[] if todas else
+                             list(map(int,regiones)),unspsc=codigos,terminos=terminos,excluir=lista(valor("EXCLUIR","EXCLUSIONES")),
+                             monto_min=valor("MONTO_MIN"),monto_max=valor("MONTO_MAX")))
     return perfiles
 
 def perfiles_desde_sheets():

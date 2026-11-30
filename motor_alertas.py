@@ -78,7 +78,10 @@ def run(db, region=14, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail
             result["consultas"] += 1
             try:
                 detail = detalle_minimo(fetch(ticket,row["codigo"]),row["codigo"])
-            except Exception:
+            except Exception as exc:
+                result["tipo_error"] = type(exc).__name__
+                if getattr(exc,"code",None):
+                    result["estado_http"] = exc.code
                 result["errores"] += 1
                 break
             if not db.request("rpc/faro_guardar_detalle","POST",data=dict(args,

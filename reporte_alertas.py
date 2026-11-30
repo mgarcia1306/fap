@@ -37,12 +37,18 @@ def preparar_correo(cliente, filas, plantilla=None):
     mensaje = EmailMessage()
     mensaje["Subject"] = "FARO | Oportunidades de Compra Ágil"
     mensaje.set_content(f"{cliente}, adjuntamos {len(filas)} oportunidades.")
+    plantilla = plantilla or Path(__file__).parent/"templates"/"correo_oportunidades.html"
     if plantilla:
-        valores = dict(cliente=cliente,cantidad=len(filas),busqueda="Compra Ágil",
+        valores = dict(cliente=cliente,cantidad=len(filas),busqueda="Compra Ágil",nombre_producto="Productos de tu perfil",
                        region=", ".join(sorted({str(f["region_codigo"]) for f in filas})))
         html = Path(plantilla).read_text(encoding="utf-8")
         html = re.sub(r"\{\{(\w+)\}\}",lambda m:escape(str(valores[m[1]])),html)
         mensaje.add_alternative(html,subtype="html")
+        parte = mensaje.get_payload()[-1]
+        for cid,archivo in (("logo_header","logo.png"),("faro_footer","faro.png")):
+            if "cid:"+cid in html:
+                imagen = Path(__file__).parent/"templates"/archivo
+                parte.add_related(imagen.read_bytes(),maintype="image",subtype="png",cid="<"+cid+">")
     mensaje.add_attachment(salida.getvalue(),maintype="application",
         subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",filename="oportunidades.xlsx")
     return mensaje
