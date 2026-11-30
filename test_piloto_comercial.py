@@ -40,3 +40,27 @@ class Piloto(unittest.TestCase):
         self.assertEqual(proxima_entrega("pro",ahora).hour,17)
         self.assertEqual(proxima_entrega("prueba",ahora).day,1)
         self.assertEqual(proxima_entrega("premium",ahora),ahora)
+
+class PerfilesFormulario(unittest.TestCase):
+    def test_formulario_actual(self):
+        from io import StringIO
+        from perfiles_alertas import leer_perfiles
+        from matching_alertas import evaluar
+        ficha=StringIO("RUT,ESTADO,PLAN,REGION,COBERTURA,PRODUCTOS_SERVICIOS,EXCLUSIONES,MONTO_MAX\n"
+                       "11.111.111-1,activo,GRATUITO,13,[14],cemento,usado,300000\n")
+        p,=leer_perfiles(ficha)
+        self.assertEqual((p["id"],p["plan"],p["regiones"]),("111111111","prueba",[14]))
+        o=dict(region_codigo=14,elegible_alerta=True,monto=240000,moneda="CLP")
+        d=dict(productos_solicitados=[dict(nombre="Cemento Portland")])
+        self.assertTrue(evaluar(p,o,d))
+        self.assertFalse(evaluar(p,dict(o,monto=300001),d))
+        self.assertFalse(evaluar(p,dict(o,moneda="USD"),d))
+        self.assertFalse(evaluar(p,o,dict(d,descripcion="Usado")))
+    def test_plantilla_y_adjunto(self):
+        f=dict(codigo="FICTICIA",titulo="Cemento",region_codigo=14,fecha_cierre="2030-12-01",convocatoria=1)
+        m=preparar_correo("<Prueba>",[f])
+        html=m.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("&lt;Prueba&gt;",html)
+        self.assertNotIn("{{",html)
+        self.assertEqual({p["Content-ID"] for p in m.walk() if p["Content-ID"]},
+                         {"<logo_header>","<faro_footer>"})

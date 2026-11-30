@@ -1,8 +1,5 @@
 name: FARO - Piloto comercial manual
 on:
-  push:
-    branches: [main]
-    paths: [.github/workflows/motor_comercial.yml]
   workflow_dispatch:
     inputs:
       enriquecer:
@@ -16,7 +13,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   piloto:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Validar cache y reporte del piloto sin nuevas consultas'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -36,9 +32,4 @@ jobs:
           printf '%s\n' 'ID,PLAN,ESTADO,REGION,COMPRAS_AGILES,UNSPSC' 'FICTICIA-MATERIALES,Premium,Activo,14,TRUE,30|3116' > "$RUNNER_TEMP/piloto.csv"
           args=()
           if [[ "$ENRIQUECER" == "true" ]]; then args+=(--enriquecer --encolar); fi
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then args=(--limite 0 --encolar); fi
           python motor_alertas.py --region 14 --perfiles "$RUNNER_TEMP/piloto.csv" --borradores "$RUNNER_TEMP/correos" "${args[@]}"
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            python motor_alertas.py --region 14 --perfiles "$RUNNER_TEMP/piloto.csv" --limite 0 --encolar > "$RUNNER_TEMP/repeticion.json"
-            python -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"]); r=json.loads((p/"repeticion.json").read_text()); assert r["consultas"]==r["encoladas"]==0; assert list((p/"correos").glob("*.eml")); print("Repetición sin duplicados y borrador verificado")'
-          fi

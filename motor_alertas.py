@@ -83,7 +83,8 @@ def run(db, region=14, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail
                 if getattr(exc,"code",None):
                     result["estado_http"] = exc.code
                 result["errores"] += 1
-                break
+                presupuesto_agotado = True
+                continue
             if not db.request("rpc/faro_guardar_detalle","POST",data=dict(args,
                     p_cambio=row["fecha_ultimo_cambio"],p_detalle=detail)):
                 continue
