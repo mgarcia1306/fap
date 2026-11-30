@@ -1,5 +1,8 @@
 name: FARO - Piloto comercial manual
 on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/motor_comercial.yml]
   workflow_dispatch:
     inputs:
       enriquecer:
@@ -13,6 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   piloto:
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Ejecutar piloto controlado FARO 20261130'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -27,7 +31,7 @@ jobs:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
-          ENRIQUECER: ${{ inputs.enriquecer }}
+          ENRIQUECER: ${{ inputs.enriquecer || github.event_name == 'push' }}
         run: |
           printf '%s\n' 'ID,PLAN,ESTADO,REGION,COMPRAS_AGILES,UNSPSC' 'FICTICIA-MATERIALES,Premium,Activo,14,TRUE,30' > "$RUNNER_TEMP/piloto.csv"
           args=()
