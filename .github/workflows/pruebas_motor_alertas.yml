@@ -4,7 +4,11 @@ on:
   push:
     paths:
       - motor_alertas.py
-      - test_motor_alertas.py
+      - matching_alertas.py
+      - perfiles_alertas.py
+      - reporte_alertas.py
+      - test_*alertas.py
+      - test_piloto_comercial.py
       - .github/workflows/pruebas_motor_alertas.yml
 permissions:
   contents: read
@@ -22,5 +26,5 @@ jobs:
           python-version: '3.12'
       - name: Pruebas sin credenciales ni API
         run: |
-          python -m py_compile motor_alertas.py
-          python -m unittest -v test_motor_alertas.py
+          python -m pip install openpyxl==3.1.5
+          python -m unittest discover -v

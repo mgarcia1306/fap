@@ -1,0 +1,35 @@
+name: FARO - Piloto comercial manual
+on:
+  workflow_dispatch:
+    inputs:
+      enriquecer:
+        description: "Reservar hasta cinco detalles y encolar para la empresa ficticia"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: faro-motor-comercial
+  cancel-in-progress: false
+jobs:
+  piloto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install openpyxl==3.1.5
+      - run: python -m unittest discover -q
+      - name: Empresa ficticia de Los Ríos
+        env:
+          SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
+          ENRIQUECER: ${{ inputs.enriquecer }}
+        run: |
+          printf '%s\n' 'ID,PLAN,ESTADO,REGION,COMPRAS_AGILES,UNSPSC' 'FICTICIA-MATERIALES,Premium,Activo,14,TRUE,30' > "$RUNNER_TEMP/piloto.csv"
+          args=()
+          if [[ "$ENRIQUECER" == "true" ]]; then args+=(--enriquecer --encolar); fi
+          python motor_alertas.py --region 14 --perfiles "$RUNNER_TEMP/piloto.csv" --borradores "$RUNNER_TEMP/correos" "${args[@]}"

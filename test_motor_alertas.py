@@ -4,14 +4,29 @@ from motor_alertas import detalle_minimo, huella, run
 class FakeDB:
     def __init__(self):
         self.saved=[]
-        self.raw={"datos_originales":{"codigo":"A"},"fecha_ultimo_cambio":"2026-11-29T12:00:00Z"}
-    def request(self,table,params=None):
-        if table=="oportunidades_clasificadas":
-            return [{"id":i,"codigo":str(i),"titulo":"ferreteria","fecha_cierre":"2026-12-01"} for i in range(1,8)]
-        if table=="oportunidades":
-            return [self.raw]
-        if table=="oportunidades_detalle":
-            return [x for x in self.saved if str(x["oportunidad_id"])==params["oportunidad_id"][3:]]
+        self.llamado="1"
+        self.alertas=set()
+        self.ids=range(1,8)
+    def request(self,table,method="GET",params=None,data=None):
+        if table=="faro_candidatos":
+            rows=[]
+            for i in self.ids:
+                cache=next((x for x in self.saved if x["oportunidad_id"]==i),{})
+                rows.append(dict(id=i,codigo=str(i),titulo="ferreteria",fecha_cierre="2030-12-01T12:00:00Z",
+                                 fecha_ultimo_cambio="2026-11-29T12:00:00Z",version=self.llamado,
+                                 convocatoria=self.llamado,elegible_alerta=True,region_codigo=14,
+                                 productos_solicitados=cache.get("productos_solicitados")))
+            return rows
+        if table=="rpc/faro_reservar":
+            return True
+        if table=="rpc/faro_guardar_detalle":
+            self.saved.append(dict(data["p_detalle"],oportunidad_id=data["p_id"]))
+            return True
+        if table=="rpc/faro_encolar":
+            key=data["p_cliente"],data["p_id"],data["p_llamado"]
+            anterior=len(self.alertas)
+            self.alertas.add(key)
+            return len(self.alertas)>anterior
         raise AssertionError(table)
     def upsert(self,table,records,conflict):
         self.saved.extend(records)

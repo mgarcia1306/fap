@@ -7,7 +7,9 @@ import re
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 from urllib.parse import quote
-from monitor_supabase import Store, API_URL, SOURCE, parse_dt
+from monitor_supabase import Store, API_URL, parse_dt
+from matching_alertas import evaluar, clave_alerta
+from perfiles_alertas import cargar_perfiles, proxima_entrega, perfiles_desde_sheets
 
 PRIORIDAD = re.compile(r"ferreter|construcci[oó]n|cemento|madera|pintura|tornillo|gasfiter|materiales|fijaci[oó]n", re.I)
 
@@ -36,49 +38,70 @@ def fetch_detail(ticket, codigo):
 
 def candidatos(db, region):
     rows = []
-    offset = 0
+    ultimo = 0
     while True:
-        page = db.request("oportunidades_clasificadas", params={"select":"id,codigo,titulo,fecha_cierre","elegible_alerta":"eq.true","region_codigo":"eq."+str(region),"order":"id.asc","limit":200,"offset":offset})
+        params = {"select":"*", "id":f"gt.{ultimo}", "order":"id.asc", "limit":200}
+        if region is not None:
+            params["region_codigo"] = f"eq.{region}"
+        page = db.request("faro_candidatos", params=params)
         rows.extend(page)
-        if len(page)<200:
+        if len(page) < 200:
             break
-        offset += len(page)
+        ultimo = page[-1]["id"]
     return sorted(rows, key=lambda r:(not bool(PRIORIDAD.search(r.get("titulo") or "")),r["fecha_cierre"],r["id"]))
 
-def run(db, region=14, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail):
+def run(db, region=14, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail,
+        perfiles=None, persistir=False, ahora=None):
     if not 0 <= limite <= 5:
         raise ValueError("Límite piloto: 0 a 5")
     if ejecutar and not ticket:
         raise ValueError("Falta ticket")
-    result = {"candidatos":0,"cache":0,"pendientes":0,"consultas":0,"guardados":0,"errores":0}
+    ahora = ahora or datetime.now(timezone.utc)
+    result = dict.fromkeys(("candidatos","cache","pendientes","consultas","guardados","errores",
+                            "coincidencias","encoladas"), 0)
+    presupuesto_agotado = False
     for row in candidatos(db,region):
+        compatibles = [p for p in (perfiles or []) if p["activo"] and
+                       (not p["regiones"] or row["region_codigo"] in p["regiones"])]
+        if perfiles is not None and not compatibles:
+            continue
         result["candidatos"] += 1
-        source = db.request("oportunidades",params={"select":"datos_originales,fecha_ultimo_cambio","id":"eq."+str(row["id"]),"fuente":"eq."+SOURCE})
-        if not source:
-            continue
-        raw = source[0]
-        digest = huella(raw["datos_originales"])
-        cache = db.request("oportunidades_detalle",params={"select":"huella_fuente,fecha_cambio_fuente","oportunidad_id":"eq."+str(row["id"])})
-        if cache and cache[0]["huella_fuente"] == digest and parse_dt(cache[0]["fecha_cambio_fuente"]) == parse_dt(raw["fecha_ultimo_cambio"]):
-            result["cache"] += 1
-            continue
-        result["pendientes"] += 1
-        if not ejecutar or result["consultas"] >= limite:
-            continue
-        # Revalidar elegibilidad antes de gastar una solicitud.
-        if not db.request("oportunidades_clasificadas",params={"select":"id","id":"eq."+str(row["id"]),"elegible_alerta":"eq.true"}):
-            continue
-        result["consultas"] += 1
-        try:
-            detail = detalle_minimo(fetch(ticket,row["codigo"]),row["codigo"])
-            current = db.request("oportunidades",params={"select":"datos_originales,fecha_ultimo_cambio","id":"eq."+str(row["id"])})
-            if not current or huella(current[0]["datos_originales"]) != digest:
+        detail = row
+        if row["productos_solicitados"] is None:
+            result["pendientes"] += 1
+            if not ejecutar or presupuesto_agotado or result["consultas"] >= limite:
                 continue
-            db.upsert("oportunidades_detalle",[dict(detail,oportunidad_id=row["id"],huella_fuente=digest,fecha_cambio_fuente=raw["fecha_ultimo_cambio"],fecha_consulta=datetime.now(timezone.utc).isoformat())],"oportunidad_id")
+            args = {"p_id":row["id"], "p_version":row["version"]}
+            if not db.request("rpc/faro_reservar","POST",data=args):
+                presupuesto_agotado = db.request("faro_cupos_detalle")[0]["libres"] == 0
+                continue
+            result["consultas"] += 1
+            try:
+                detail = detalle_minimo(fetch(ticket,row["codigo"]),row["codigo"])
+            except Exception:
+                result["errores"] += 1
+                break
+            if not db.request("rpc/faro_guardar_detalle","POST",data=dict(args,
+                    p_cambio=row["fecha_ultimo_cambio"],p_detalle=detail)):
+                continue
             result["guardados"] += 1
-        except Exception:
-            result["errores"] += 1
-            break
+        else:
+            result["cache"] += 1
+        if row["convocatoria"] not in ("1","2"):
+            continue
+        for perfil in compatibles:
+            if not evaluar(perfil,row,detail):
+                continue
+            cliente, oid, llamado = clave_alerta(perfil["id"],row["id"],int(row["convocatoria"]))
+            disponible = proxima_entrega(perfil["plan"],ahora)
+            if disponible >= parse_dt(row["fecha_cierre"]):
+                continue
+            result["coincidencias"] += 1
+            if persistir:
+                creada = db.request("rpc/faro_encolar","POST",data={
+                    "p_cliente":cliente,"p_id":oid,"p_llamado":llamado,"p_version":row["version"],
+                    "p_plan":perfil["plan"],"p_fecha":disponible.isoformat()})
+                result["encoladas"] += int(creada)
     return result
 
 def main():
@@ -86,8 +109,28 @@ def main():
     p.add_argument("--region",type=int,default=14)
     p.add_argument("--limite",type=int,default=5)
     p.add_argument("--enriquecer",action="store_true")
+    p.add_argument("--perfiles",help="Exportación CSV privada de CLIENTES")
+    p.add_argument("--encolar",action="store_true")
+    p.add_argument("--sheets",action="store_true",help="Leer CLIENTES con OAuth de solo lectura")
+    p.add_argument("--borradores",help="Directorio privado para correos .eml disponibles")
+    p.add_argument("--plantilla",help="Ruta a correo_oportunidades.html")
     a = p.parse_args()
-    print(json.dumps(run(Store(),a.region,a.limite,a.enriquecer,os.getenv("CHILECOMPRA_TICKET"))))
+    if a.sheets and a.perfiles:
+        p.error("Elige una fuente de perfiles")
+    if a.borradores and not (a.sheets or a.perfiles):
+        p.error("Los borradores requieren perfiles")
+    if a.encolar and not (a.perfiles or a.sheets):
+        p.error("--encolar requiere --perfiles")
+    perfiles = cargar_perfiles(a.perfiles) if a.perfiles else perfiles_desde_sheets() if a.sheets else None
+    resultado = run(Store(),a.region,a.limite,a.enriquecer,os.getenv("CHILECOMPRA_TICKET"),
+                    perfiles=perfiles,persistir=a.encolar)
+    if a.borradores:
+        from reporte_alertas import preparar_pendientes
+        resultado["borradores"] = preparar_pendientes(Store(),perfiles,a.borradores,
+                datetime.now(timezone.utc),a.plantilla,a.region)
+    print(json.dumps(resultado))
+    if resultado["errores"]:
+        raise SystemExit(1)
 
 if __name__ == "__main__":
     main()
