@@ -1,25 +1,47 @@
 # Bestia 2 · Compra Ágil
 
-Piloto manual, Los Ríos, independiente del monitor de actualidad. La empresa ficticia
-FICTICIA-MATERIALES usa el segmento UNSPSC 30 y la familia 3116. El flujo manual existente en
-motor_comercial.yml empieza en simulación. Con el indicador enriquecer habilitado
-reserva solicitudes, actualiza la caché y crea alertas para esa empresa. No tiene cron,
-transporte SMTP ni publicación de los borradores.
+## Fuente operativa de perfiles
 
-## Ejecutar
+Bestia 2 lee exclusivamente `public.clientes` del proyecto **FARO**
+(`hgffemxgrfpmavwrijwf`) por GET al API REST. Usa la clave primaria
+`rut_empresa` como identificador y pagina por esa clave. Omite correo, teléfono y
+persona de contacto. **radar_faro** (`kqoxbbhazxlnqifzvfzh`) conserva oportunidades,
+reservas, caché y cola de alertas. La aplicación relaciona ambos proyectos mediante
+el identificador en la cola. El esquema y los permisos de las bases se conservan.
 
-Con Python 3.12 y openpyxl 3.1.5, ejecutar python -m unittest discover -v.
-Para una simulación con datos actuales, usar:
+La selección requiere estado activo, ambos consentimientos verdaderos y vigencia al
+instante de lectura. Prueba requiere fecha de término. REGIONAL usa el arreglo de regiones
+y NACIONAL requiere un arreglo vacío. Las fichas antiguas con cobertura o consentimiento
+indeterminados quedan fuera. Los códigos numéricos explícitos de rubros o productos
+y los nombres declarados en productos_estrella permiten matching. Un rubro descriptivo
+por sí solo no acredita un producto. Se aplican exclusiones y límites de monto en CLP.
 
-    python motor_alertas.py --region 14 --perfiles /ruta/privada/clientes.csv
+## Ejecución manual
 
-SUPABASE_URL y SUPABASE_SECRET_KEY se leen del entorno. Para obtener hasta cinco
-detalles usar --enriquecer y CHILECOMPRA_TICKET. Para registrar coincidencias usar
---encolar. Para leer directamente CLIENTES sustituir --perfiles por --sheets y
-configurar FARO_SHEET_ID y FARO_SHEETS_TOKEN (OAuth de lectura, renovado por el operador).
-El CSV admite las columnas de CLIENTES y omite correos y teléfonos.
-La ausencia de perfiles permite auditar la caché regional. Un CSV sin perfiles
-vigentes evita los gastos de detalle.
+Con Python 3.12 y openpyxl 3.1.5:
+
+    python -m unittest discover -v
+    python motor_alertas.py --region 14
+
+La simulación utiliza FARO_CLIENTES_SECRET_KEY para FARO. SUPABASE_URL debe ser
+https://kqoxbbhazxlnqifzvfzh.supabase.co y SUPABASE_SECRET_KEY corresponde al radar.
+La configuración del flujo manual referencia esos dos secretos por separado.
+La ausencia o el rechazo de la credencial de clientes interrumpe la ejecución.
+Con cero perfiles elegibles la ejecución termina antes de leer candidatas.
+Para enriquecer usar --enriquecer y CHILECOMPRA_TICKET. Para registrar coincidencias
+usar --encolar. El flujo manual incluye ambas acciones sólo al marcar enriquecer.
+
+## Verificación del registro (30 de noviembre de 2026)
+
+La migración aplicada 20261127021935 en FARO agregó los campos de consentimiento,
+cobertura y flexibilidad, activó RLS y retiró los permisos públicos de clientes.
+La consulta de selección ejecutada bajo service_role devolvió cero filas elegibles.
+El único registro estaba inactivo. El formulario de faro-web/main envía por POST
+a Apps Script. El desarrollo local de develop documenta registrar-cliente,
+activar-cliente y la migración propuesta 20261127_registro_confirmacion_faro.sql.
+El proyecto FARO tenía cero Edge Functions desplegadas y no tenía las RPC de registro
+pendiente y activación. La conexión de ese desarrollo con la tabla queda pendiente de
+despliegue y prueba desde la copia local original. No se probó un alta de cliente real.
 
 Para generar archivos .eml locales utilizar --borradores /directorio/privado y
 opcionalmente --plantilla /ruta/correo_oportunidades.html. Los .eml carecen de
@@ -32,8 +54,7 @@ enlaces y alineación proceden del reporte de Compra Ágil del repositorio origi
 
 La vista une candidatas elegibles y caché válida. La lectura avanza por ID en
 páginas de 200. La prioridad léxica original de ferretería decide el orden de
-enriquecimiento. Para perfiles con UNSPSC, se exige un producto con código coincidente. Para fichas del formulario de faro-web sin códigos se exige el término literal en una línea de producto. Se respetan exclusiones y los límites de monto en CLP.
-La RPC de reserva serializa por bloqueo transaccional las solicitudes de Bestia 2
+enriquecimiento. La RPC de reserva serializa por bloqueo transaccional las solicitudes de Bestia 2
 y concede hasta cinco en una ventana móvil de 15 minutos entre procesos.
 Los intentos fallidos consumen cupo. Bestia 1 conserva su presupuesto y sus cursores.
 La escritura de detalle verifica versión y fecha bajo bloqueo compartido de fila.
@@ -41,7 +62,7 @@ La cola aplica unicidad por cliente, oportunidad y llamado, y comprueba vigencia
 antes de insertar. Prueba queda disponible a las 09:00, Pro a las 09:00 y 17:00,
 Premium inmediatamente (America/Santiago). Se omiten las que cierran antes del turno.
 
-## Verificación del 30 de noviembre de 2026
+## Historial del piloto anterior a la corrección de fuente
 
 50 pruebas originales en main, incluidas las ocho comerciales. Tras integrar los
 cambios, 52 pruebas locales. Una empresa ficticia recorre CSV, enriquecimiento simulado,
@@ -59,8 +80,8 @@ las coincidencias disponibles en caché.
 
 Se localizó el formulario y la plantilla original en mgarcia1306/faro-web. Se integró
 su HTML con sus dos imágenes y se corrigió la referencia al tipo de adjunto.
-Los perfiles actuales permiten PRODUCTOS_SERVICIOS, EXCLUSIONES, COBERTURA y
-plan GRATUITO. El lector conserva compatibilidad con las fichas basadas en UNSPSC.
+El adaptador anterior admitía PRODUCTOS_SERVICIOS, EXCLUSIONES, COBERTURA y
+plan GRATUITO. 
 Se aplicó la migración faro_motor_montos. Se verificaron los permisos anónimos de la
 cola y la reserva: ambos denegados.
 
@@ -74,7 +95,7 @@ también ambos llamados sobre una misma oportunidad. Se conservaron la caché, l
 reservas y las alertas del piloto. El flujo definitivo sólo acepta workflow_dispatch.
 Las pruebas finales locales suman 54.
 
-Pendiente contrastar con una lectura privada de la hoja real faro_db. La prueba
-de perfiles utilizó entradas ficticias de los formatos de ambos formularios.
-El parámetro SELLO_MUJER no se utiliza para inferir requisitos de participación.
-El piloto genera borradores, sin entregas SMTP ni acuses. No se modificó Bestia 1.
+La revisión posterior sustituyó ese adaptador y su CSV ficticio en el flujo manual.
+Las 58 pruebas locales incluyen lectura paginada, separación de credenciales, vigencia,
+consentimiento y salida con cero perfiles. La validación SQL en FARO fue de solo lectura.
+Queda pendiente verificar la credencial de clientes desde el runner operativo.

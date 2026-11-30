@@ -24,20 +24,22 @@ def evaluar(perfil, oportunidad, detalle):
     texto = normalizar(" ".join([str(oportunidad.get("titulo") or ""),str(detalle.get("descripcion") or "")]+[str(p.get(k) or "") for p in productos for k in ("nombre_producto","nombre","descripcion","especificaciones")]))
     if any(normalizar(x) in texto for x in perfil.get("excluir",[]) if str(x).strip()):
         return False
-    if perfil.get("monto_min") or perfil.get("monto_max"):
+    if perfil.get("monto_min") or perfil.get("monto_max") is not None:
         from decimal import Decimal
         if oportunidad.get("monto") is None or oportunidad.get("moneda") != "CLP":
             return False
         monto = Decimal(str(oportunidad["monto"]))
         if (perfil.get("monto_min") and monto < Decimal(perfil["monto_min"])) or (
-                perfil.get("monto_max") and monto > Decimal(perfil["monto_max"])):
+                perfil.get("monto_max") is not None and monto > Decimal(perfil["monto_max"])):
             return False
-    if not perfil.get("unspsc"):
+    if any(codigo_coincide(p.get("codigo_producto"),f) for p in productos for f in perfil.get("unspsc",[])):
+        return True
+    if perfil.get("terminos"):
         # El formulario actual también admite productos literales sin código.
         return any(re.search(r"(?<!\w)"+re.escape(normalizar(t))+r"(?!\w)",normalizar(p.get(k)))
                    for t in perfil.get("terminos",[]) for p in productos
                    for k in ("nombre","nombre_producto","descripcion","especificaciones"))
-    return any(codigo_coincide(p.get("codigo_producto"),f) for p in productos for f in perfil.get("unspsc",[]))
+    return False
 
 def clave_alerta(cliente_id, oportunidad_id, convocatoria):
     if convocatoria not in (1,2):

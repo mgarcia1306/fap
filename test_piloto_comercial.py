@@ -1,13 +1,22 @@
-import tempfile
+from unittest.mock import Mock,patch
 import unittest
 from datetime import datetime,timezone
-from pathlib import Path
+from perfiles_alertas import perfil_comercial, pagina_clientes, HOST_CLIENTES
 from io import BytesIO
 from openpyxl import load_workbook
 from motor_alertas import run,candidatos
 from perfiles_alertas import cargar_perfiles,proxima_entrega
 from reporte_alertas import preparar_correo
 from test_motor_alertas import FakeDB,response
+
+AHORA=datetime(2026,11,30,14,tzinfo=timezone.utc)
+
+def ficha(**cambios):
+    base=dict(rut_empresa="FICTICIA",plan="premium",estado="activo",acepta_terminos=True,
+              acepta_alertas=True,fecha_inicio="2026-11-27T10:00:00Z",fecha_fin=None,
+              cobertura_tipo="REGIONAL",cobertura=[14],productos_estrella=["cemento"],
+              rubros_macro=[],exclusiones=["usado"])
+    return dict(base,**cambios)
 
 class Piloto(unittest.TestCase):
     def test_materiales_los_rios(self):
@@ -17,24 +26,20 @@ class Piloto(unittest.TestCase):
             r=response(ticket,codigo)
             r["payload"]["productos_solicitados"]=[{"codigo_producto":"30111601","nombre":"Cemento"}]
             return r
-        with tempfile.TemporaryDirectory() as carpeta:
-            archivo=Path(carpeta)/"clientes.csv"
-            archivo.write_text("ID,ESTADO,PLAN_ACTIVO,REGION,COMPRAS_AGILES,UNSPSC\n"
-                               "FICTICIA,ACTIVO,Premium,14,TRUE,3011\n",encoding="utf8")
-            perfiles=cargar_perfiles(archivo)
-            args=dict(perfiles=perfiles,persistir=True,ejecutar=True,ticket="simulado",fetch=detalle,
-                      ahora=datetime(2026,11,30,14,tzinfo=timezone.utc))
-            self.assertEqual(run(db,**args)["encoladas"],1)
-            repetida=run(db,**args)
-            self.assertEqual((repetida["consultas"],repetida["encoladas"]),(0,0))
-            db.llamado="2"
-            db.saved.clear()  # la vista oculta la caché de la versión anterior
-            self.assertEqual(run(db,**args)["encoladas"],1)
-            correo=preparar_correo("Materiales Los Ríos",candidatos(db,14))
-            adjunto=next(correo.iter_attachments())
-            libro=load_workbook(BytesIO(adjunto.get_payload(decode=True)))
-            self.assertEqual(libro.active["E2"].value,2)
-            self.assertIsNone(correo["To"])
+        perfiles=[perfil_comercial(ficha(rubros_macro=["3011"]),AHORA)]
+        args=dict(perfiles=perfiles,persistir=True,ejecutar=True,ticket="simulado",fetch=detalle,
+                  ahora=datetime(2026,11,30,14,tzinfo=timezone.utc))
+        self.assertEqual(run(db,**args)["encoladas"],1)
+        repetida=run(db,**args)
+        self.assertEqual((repetida["consultas"],repetida["encoladas"]),(0,0))
+        db.llamado="2"
+        db.saved.clear()  # la vista oculta la caché de la versión anterior
+        self.assertEqual(run(db,**args)["encoladas"],1)
+        correo=preparar_correo("Materiales Los Ríos",candidatos(db,14))
+        adjunto=next(correo.iter_attachments())
+        libro=load_workbook(BytesIO(adjunto.get_payload(decode=True)))
+        self.assertEqual(libro.active["E2"].value,2)
+        self.assertIsNone(correo["To"])
     def test_planes(self):
         ahora=datetime(2026,11,30,15,tzinfo=timezone.utc)
         self.assertEqual(proxima_entrega("pro",ahora).hour,17)
@@ -43,13 +48,9 @@ class Piloto(unittest.TestCase):
 
 class PerfilesFormulario(unittest.TestCase):
     def test_formulario_actual(self):
-        from io import StringIO
-        from perfiles_alertas import leer_perfiles
         from matching_alertas import evaluar
-        ficha=StringIO("RUT,ESTADO,PLAN,REGION,COBERTURA,PRODUCTOS_SERVICIOS,EXCLUSIONES,MONTO_MAX\n"
-                       "11.111.111-1,activo,GRATUITO,13,[14],cemento,usado,300000\n")
-        p,=leer_perfiles(ficha)
-        self.assertEqual((p["id"],p["plan"],p["regiones"]),("111111111","prueba",[14]))
+        p=perfil_comercial(ficha(monto_max=300000),AHORA)
+        self.assertEqual((p["id"],p["plan"],p["regiones"]),("FICTICIA","premium",[14]))
         o=dict(region_codigo=14,elegible_alerta=True,monto=240000,moneda="CLP")
         d=dict(productos_solicitados=[dict(nombre="Cemento Portland")])
         self.assertTrue(evaluar(p,o,d))
@@ -64,3 +65,34 @@ class PerfilesFormulario(unittest.TestCase):
         self.assertNotIn("{{",html)
         self.assertEqual({p["Content-ID"] for p in m.walk() if p["Content-ID"]},
                          {"<logo_header>","<faro_footer>"})
+
+    def test_consentimiento_activacion_y_vigencia(self):
+        for valores in (dict(acepta_alertas=None),dict(acepta_terminos=False),
+                        dict(estado="pendiente"),dict(estado="inactivo"),dict(cobertura_tipo=None),
+                        dict(cobertura=[]),dict(fecha_inicio="2026-12-01T00:00:00Z"),
+                        dict(fecha_fin=AHORA.isoformat()),dict(plan="gratuito")):
+            with self.subTest(valores=valores):
+                self.assertIsNone(perfil_comercial(ficha(**valores),AHORA))
+        self.assertEqual(perfil_comercial(ficha(cobertura_tipo="NACIONAL",cobertura=[]),AHORA)["regiones"],[])
+    def test_paginacion_y_campos(self):
+        leer=Mock(side_effect=[[ficha()],[ficha(rut_empresa="OTRA")],[]])
+        self.assertEqual([p["id"] for p in cargar_perfiles(leer,AHORA)],["FICTICIA","OTRA"])
+        self.assertEqual(leer.call_args_list[1].args[0]["rut_empresa"],"gt.FICTICIA")
+        self.assertNotIn("correo",leer.call_args.args[0]["select"])
+    def test_origen_y_claves_separadas(self):
+        with patch.dict("os.environ",{"FARO_CLIENTES_SECRET_KEY":"sb_secret_ficticia",
+                                      "SUPABASE_SECRET_KEY":"otra"}),patch("perfiles_alertas.HTTPSConnection") as http:
+            respuesta=http.return_value.getresponse.return_value
+            respuesta.status=200
+            respuesta.read.return_value=b"[]"
+            self.assertEqual(pagina_clientes({}),[])
+            http.assert_called_once_with(HOST_CLIENTES,timeout=30)
+            metodo,ruta=http.return_value.request.call_args.args
+            self.assertEqual((metodo,ruta),("GET","/rest/v1/clientes?"))
+        with patch.dict("os.environ",{"FARO_CLIENTES_SECRET_KEY":"igual","SUPABASE_SECRET_KEY":"igual"}):
+            with self.assertRaises(RuntimeError):
+                pagina_clientes({})
+    def test_sin_perfiles_no_lee_radar(self):
+        db=Mock()
+        self.assertEqual(run(db,perfiles=[])["consultas"],0)
+        db.request.assert_not_called()

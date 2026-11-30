@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import quote
 from monitor_supabase import Store, API_URL, parse_dt
 from matching_alertas import evaluar, clave_alerta
-from perfiles_alertas import cargar_perfiles, proxima_entrega, perfiles_desde_sheets
+from perfiles_alertas import cargar_perfiles, proxima_entrega, URL_RADAR
 
 PRIORIDAD = re.compile(r"ferreter|construcci[oó]n|cemento|madera|pintura|tornillo|gasfiter|materiales|fijaci[oó]n", re.I)
 
@@ -59,6 +59,8 @@ def run(db, region=14, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail
     ahora = ahora or datetime.now(timezone.utc)
     result = dict.fromkeys(("candidatos","cache","pendientes","consultas","guardados","errores",
                             "coincidencias","encoladas"), 0)
+    if perfiles == []:
+        return result
     presupuesto_agotado = False
     for row in candidatos(db,region):
         compatibles = [p for p in (perfiles or []) if p["activo"] and
@@ -98,6 +100,8 @@ def run(db, region=14, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail
                 continue
             cliente, oid, llamado = clave_alerta(perfil["id"],row["id"],int(row["convocatoria"]))
             disponible = proxima_entrega(perfil["plan"],ahora)
+            if perfil.get("vence") and disponible >= perfil["vence"]:
+                continue
             if disponible >= parse_dt(row["fecha_cierre"]):
                 continue
             result["coincidencias"] += 1
@@ -113,22 +117,17 @@ def main():
     p.add_argument("--region",type=int,default=14)
     p.add_argument("--limite",type=int,default=5)
     p.add_argument("--enriquecer",action="store_true")
-    p.add_argument("--perfiles",help="Exportación CSV privada de CLIENTES")
     p.add_argument("--encolar",action="store_true")
-    p.add_argument("--sheets",action="store_true",help="Leer CLIENTES con OAuth de solo lectura")
     p.add_argument("--borradores",help="Directorio privado para correos .eml disponibles")
     p.add_argument("--plantilla",help="Ruta a correo_oportunidades.html")
     a = p.parse_args()
-    if a.sheets and a.perfiles:
-        p.error("Elige una fuente de perfiles")
-    if a.borradores and not (a.sheets or a.perfiles):
-        p.error("Los borradores requieren perfiles")
-    if a.encolar and not (a.perfiles or a.sheets):
-        p.error("--encolar requiere --perfiles")
-    perfiles = cargar_perfiles(a.perfiles) if a.perfiles else perfiles_desde_sheets() if a.sheets else None
+    if os.environ.get("SUPABASE_URL","").rstrip("/") != URL_RADAR:
+        p.error("SUPABASE_URL debe corresponder a radar_faro")
+    perfiles = cargar_perfiles()
     resultado = run(Store(),a.region,a.limite,a.enriquecer,os.getenv("CHILECOMPRA_TICKET"),
                     perfiles=perfiles,persistir=a.encolar)
-    if a.borradores:
+    resultado["perfiles_elegibles"] = len(perfiles)
+    if a.borradores and perfiles:
         from reporte_alertas import preparar_pendientes
         resultado["borradores"] = preparar_pendientes(Store(),perfiles,a.borradores,
                 datetime.now(timezone.utc),a.plantilla,a.region)

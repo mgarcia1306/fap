@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       enriquecer:
-        description: "Reservar hasta cinco detalles y encolar para la empresa ficticia"
+        description: "Reservar hasta cinco detalles y encolar para perfiles activos de FARO"
         type: boolean
         default: false
 permissions:
@@ -22,14 +22,14 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install openpyxl==3.1.5
       - run: python -m unittest discover -q
-      - name: Empresa ficticia de Los Ríos
+      - name: Perfiles de FARO · Los Ríos
         env:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
           ENRIQUECER: ${{ inputs.enriquecer }}
         run: |
-          printf '%s\n' 'ID,PLAN,ESTADO,REGION,COMPRAS_AGILES,UNSPSC' 'FICTICIA-MATERIALES,Premium,Activo,14,TRUE,30|3116' > "$RUNNER_TEMP/piloto.csv"
           args=()
           if [[ "$ENRIQUECER" == "true" ]]; then args+=(--enriquecer --encolar); fi
-          python motor_alertas.py --region 14 --perfiles "$RUNNER_TEMP/piloto.csv" --borradores "$RUNNER_TEMP/correos" "${args[@]}"
+          python motor_alertas.py --region 14 --borradores "$RUNNER_TEMP/correos" "${args[@]}"
