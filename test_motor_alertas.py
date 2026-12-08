@@ -58,5 +58,15 @@ class MotorTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             detalle_minimo(response("","A"),"B")
 
+    def test_orden_compra_detalle_v2_y_compatibilidad(self):
+        item = response("", "A")
+        item["payload"]["id_orden_compra"] = 11
+        self.assertEqual(detalle_minimo(item, "A")["id_orden_compra"], 11)
+        item["payload"]["orden_compra"] = {"id_orden_compra": "22"}
+        self.assertEqual(detalle_minimo(item, "A")["id_orden_compra"], 22)
+        for valor in (None, {}, {"id_orden_compra": 0}, {"id_orden_compra": "pendiente"}):
+            item["payload"]["orden_compra"] = valor
+            self.assertIsNone(detalle_minimo(item, "A")["id_orden_compra"])
+
 if __name__=="__main__":
     unittest.main()

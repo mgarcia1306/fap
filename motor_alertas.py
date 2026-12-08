@@ -24,10 +24,19 @@ def detalle_minimo(response, codigo):
     if not isinstance(productos, list) or any(not isinstance(x, dict) for x in productos):
         raise ValueError("Productos inválidos")
     entrega = p.get("entrega") or {}
+    orden = p.get("orden_compra")
+    # El detalle v2 anida la OC. El formato plano sigue legible en respuestas antiguas.
+    oc = orden.get("id_orden_compra") if isinstance(orden, dict) else None
+    if "orden_compra" not in p:
+        oc = p.get("id_orden_compra")
+    oc = str(oc) if oc is not None else ""
+    id_oc = int(oc) if re.fullmatch(r"[1-9][0-9]{0,18}", oc) else None
+    if id_oc is not None and id_oc >= 2**63:
+        id_oc = None
     return dict(descripcion=p.get("descripcion"), productos_solicitados=[
         {k:v for k,v in x.items() if k in ("codigo_producto","nombre_producto","nombre","descripcion","cantidad","unidad","unidad_medida","especificaciones")} for x in productos],
         direccion_entrega=entrega.get("direccion_entrega"), plazo_entrega_dias=entrega.get("plazo_entrega_dias"),
-        id_orden_compra=p.get("id_orden_compra"), documentos=[
+        id_orden_compra=id_oc, documentos=[
         {k:v for k,v in x.items() if k in ("id","nombre")} for x in (p.get("documentos") or [])])
 
 def fetch_detail(ticket, codigo):

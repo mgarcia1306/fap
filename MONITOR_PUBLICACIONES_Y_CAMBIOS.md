@@ -9,7 +9,7 @@ En cada ejecución, dentro de una ventana retrospectiva de 90 minutos:
 1. **Publicaciones recientes:** `publicado_desde`, `publicado_hasta`, `ordenar_por=FechaPublicacion`. Detecta compras incorporadas a Mercado Público.
 2. **Modificaciones recientes:** `cambio_desde`, `cambio_hasta`, `ordenar_por=FechaUltimaModificacion`. Detecta actualizaciones en compras ya publicadas.
 
-Ambas utilizan `tamano_pagina=50`, descargan todas las páginas y subdividen automáticamente un intervalo demasiado voluminoso. Se combinan por `codigo` y prevalece la versión con mayor `fecha_ultimo_cambio`. Supabase realiza la persistencia idempotente e impide que una versión anterior sobrescriba una posterior.
+Ambas utilizan `tamano_pagina=50`, descargan todas las páginas y subdividen automáticamente un intervalo demasiado voluminoso. Se conservan todas las versiones distintas observadas por código y se omiten las repeticiones del mismo contenido. La ficha mantiene la versión más reciente. Las reglas para empates, cambios tardíos y retención están en [Retención y almacenamiento](RETENCION_Y_ESPACIO.md).
 
 El cursor independiente `compra_agil_v2_reciente` **solo avanza cuando ambas consultas y todas las escrituras terminan con éxito**. No se toca el cursor histórico `compra_agil_v2`.
 

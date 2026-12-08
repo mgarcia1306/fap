@@ -1,0 +1,43 @@
+# Retención y almacenamiento del radar
+
+Aplica a `radar_faro`. La ingesta y la clasificación comercial usan las RPC y las vistas de `supabase/sql/`. La simulación de retención es de lectura. La primera eliminación requiere aprobación de Mónica sobre códigos concretos.
+
+## Escrituras e historial
+
+Bestia 1 conserva las versiones distintas observadas en las ventanas de publicaciones y modificaciones. Las procesa por hora de origen y, si hay empate, por orden de observación. La cifra de oportunidades del cursor cuenta códigos únicos. Una consulta parcial o una escritura fallida impiden avanzar el cursor.
+
+La RPC conserva la firma `(jsonb,text) → bigint`. Serializa las llamadas para el mismo código, compara la fecha de origen y el JSONB completo y conserva la primera huella compatible enviada por el cliente. Una colisión en la huella histórica se resuelve con SHA-256 sobre la fecha binaria y el JSONB. Un reintento idéntico evita tanto el UPDATE de la ficha como el INSERT de historial. Una corrección de los campos normalizados puede actualizar la ficha conservando el evento original. Dos versiones de contenido diferente a la misma hora siguen siendo distintas. Si reaparece una variante conocida con esa misma hora, la ficha conserva la última variante observada por primera vez. Un contenido que vuelve en una hora posterior constituye un evento nuevo.
+
+El estado anterior corresponde al evento precedente en el orden `(fecha_cambio_fuente,id)`. La primera observación carece de estado anterior conocido. Un evento tardío conserva su lugar y corrige el enlace de su sucesor inmediato. No se infiere cronología adicional entre empates ni se reescribe en bloque el historial legado. Para reconstruir retrospectivamente el estado observado se puede usar `lag(estado_nuevo) over (partition by oportunidad_id order by fecha_cambio_fuente,id)`; este orden también resuelve empates por observación.
+
+Bestia 2 conserva las versiones de caché, el límite de detalle y la clave única por cliente, oportunidad y llamado. La OC del detalle v2 se lee de `orden_compra.id_orden_compra`. El lector admite el formato plano antiguo para compatibilidad; la vista comercial exige el dato anidado para marcar `oc_informada`. La presencia del ID acredita una OC informada; para retención hay que verificar asimismo su resolución efectiva.
+
+## Simulación
+
+```sql
+select estado_codigo, decision,
+       case when ultimo_relevante > now()-interval '14 days' then '<14'
+            when ultimo_relevante > now()-interval '16 days' then '14–<16'
+            when ultimo_relevante > now()-interval '21 days' then '16–<21'
+            else '21+' end as dias,
+       count(*) as oportunidades, sum(cambios) as eventos,
+       sum(bytes_filas) as bytes_de_filas
+from public.faro_revision_retencion
+group by 1,2,3 order by 1,2,3;
+```
+
+La vista reproduce la frontera del piloto del 20 de noviembre de 2026 a las 18:51 de Santiago usando la hora de pared de la publicación original. Una fecha ausente o ilegible excluye el registro. Se protegen todas las publicadas, las cerradas pendientes, los estados inciertos, los primeros llamados desiertos con opción de reapertura y las compras con alertas, reservas o detalle comercial. La ventana de 14 días se cuenta desde la marca más reciente entre la fuente y la detección de versiones reales. Una relectura técnica no inicia otro plazo. Se contrastan la convocatoria, los plazos del segundo llamado, el último evento y la ficha vigente. El tamaño estimado suma filas de la oportunidad e historial. Los índices, el espacio libre por página y el espacio físico efectivamente devuelto requieren una medición distinta.
+
+## Primera eliminación y operación periódica
+
+1. Obtener los códigos con `decision='verificar_en_origen'`. Verificar en la ficha y el historial oficiales estado, último acto, llamados y plazos. Un seleccionado exige una OC identificada y una resolución efectiva. Una desierta de segundo llamado exige cierre definitivo. Una discrepancia, un proceso asociado pendiente o una ventana de cobertura incierta impide borrar. Si se usa la API autenticada, compartir el presupuesto del piloto de cinco consultas de detalle por 15 minutos con Bestia 2.
+2. Construir fuera de la base un respaldo recuperable que incluya las filas completas, historial, dependencias y un manifiesto de IDs y SHA-256. Restaurar en una base aislada y comparar cada huella, los recuentos y las claves. Conservar los indicadores por fuente, código y llamado, incluyendo organismo, región, monto, moneda, cierre, estado, ofertas y OC. Registrar las verificaciones y el lote autorizado.
+3. Antes de escribir, releer la fuente oficial, las claves foráneas y los lectores. En una transacción corta tomar el mismo cerrojo de código de la RPC y el bloqueo de fila, repetir la simulación y cotejar el manifiesto, la identidad y las dependencias. Cualquier variación excluye ese código. Mantener los registros de alertas y sus identidades para ambos llamados. Un reintento del lote debe reconocer los códigos ya procesados y conservar sus indicadores.
+4. Tras aprobación y validación del primer lote, se puede habilitar una tarea independiente de la vigilancia diaria. Separar preparación, verificación de origen, archivado comprobado y ejecución por lote con lista exacta. Registrar filas y bytes antes y después, detener el lote ante errores, una reapertura, demora de ingesta o falta de respaldo verificable. La automatización de borrado requiere aprobación propia para pasar de simulación a ejecución periódica.
+5. Monitorear `pg_database_size(current_database())`, `pg_total_relation_size` de ambas tablas, `pg_stat_user_tables` y el cursor de actualidad. Autovacuum permite reutilizar páginas. Antes de una reescritura física se necesita capacidad temporal real, estimación de tabla/TOAST/índices, bloqueos y ventana de mantenimiento. El margen de cuota de la base no mide el disco temporal del servicio.
+
+## Compatibilidad del JSON histórico
+
+Una muestra de 6.513 eventos incluyó 2.642 primeras observaciones y 3.871 versiones posteriores. Al conservar una base completa por compra y solo las claves superiores cambiadas en las demás, el contenido medido pasó de 8.201.382 a 5.063.715 bytes teóricos (38,26 %). La estimación omite identificadores de base, claves eliminadas, puntos de control, reconstrucción, índices y TOAST. No representa espacio recuperado. El catálogo y el repositorio se revisaron, y las estadísticas de producción registraron escrituras PostgREST de `service_role` directamente sobre `cambios_oportunidad.datos_cambio`. La representación instalada sigue siendo un JSONB completo. Antes de migrar a diferencias se necesita un contrato de lectura/escritura compatible y una restauración íntegra ante eventos tardíos, empates y cambios de claves.
+
+Referencia técnica de mantenimiento de PostgreSQL 17. https://www.postgresql.org/docs/17/routine-vacuuming.html

@@ -37,7 +37,8 @@ from (
            when lower(btrim(coalesce(o.estado_codigo,''))) = 'cancelada' then 'cancelada'
            when lower(btrim(coalesce(o.estado_codigo,''))) = 'cerrada' then 'en_evaluacion'
            when lower(btrim(coalesce(o.estado_codigo,''))) = 'proveedor_seleccionado' then
-             case when nullif(o.datos_originales->>'id_orden_compra','') is not null then 'oc_informada' else 'seleccionada_oc_no_verificada' end
+             case when o.datos_originales#>>'{orden_compra,id_orden_compra}' ~ '^[1-9][0-9]*$'
+                  then 'oc_informada' else 'seleccionada_oc_no_verificada' end
            when lower(btrim(coalesce(o.estado_codigo,''))) = 'desierta' then
              case when o.datos_originales#>>'{convocatoria,estado_convocatoria}' = '2' then 'desierta_segundo_llamado' else 'desierta_posible_reapertura' end
            when lower(btrim(coalesce(o.estado_codigo,''))) = 'publicada' then

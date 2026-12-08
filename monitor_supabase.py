@@ -295,19 +295,28 @@ def guardar_oportunidad(db, code, record, digest):
         raise RuntimeError(f"No se confirmó el guardado de {code}")
 
 
+def guardar_versiones(db, items):
+    """Conserva cada versión observada y devuelve la última por código para el resumen."""
+    por_codigo = {}
+    for item in items:
+        record, digest = normalize(item)
+        versiones = por_codigo.setdefault(record["codigo"], {})
+        # La huella antigua cubre solo algunos campos. Una oferta o un llamado
+        # pueden cambiar sin alterar esa huella ni la hora informada.
+        contenido = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        versiones.setdefault(contenido, (record, digest))
+    ultimas = {}
+    for code, versiones in por_codigo.items():
+        ordenadas = sorted(versiones.values(), key=lambda v: parse_dt(v[0]["fecha_ultimo_cambio"]))
+        for record, digest in ordenadas:
+            guardar_oportunidad(db, code, record, digest)
+        ultimas[code] = ordenadas[-1][0]
+    return ultimas
+
+
 def synchronize_window(db, ticket, since, until):
     entries = fetch_changes(ticket, since, until)
-    unique = {}
-    for item in entries:
-        record, digest = normalize(item)
-        code = record["codigo"]
-        previous = unique.get(code)
-        if previous is None or parse_dt(record["fecha_ultimo_cambio"]) >= parse_dt(previous[0]["fecha_ultimo_cambio"]):
-            unique[code] = (record, digest)
-    for code, (record, digest) in unique.items():
-        # Una única transacción PostgreSQL guarda la oportunidad y el historial.
-        # Una versión antigua nunca reemplaza una modificación más reciente.
-        guardar_oportunidad(db, code, record, digest)
+    unique = guardar_versiones(db, entries)
     db.save_cursor(until, len(unique))
     return len(entries), len(unique)
 
@@ -356,7 +365,7 @@ def recover_backlog(db, ticket, now, max_chunks=MAX_CHUNKS_PER_RUN,
 def monitor_actualidad(db, ticket, now):
     """Consulta tanto publicaciones recientes como modificaciones recientes.
 
-    Ambos listados se unen por código, conservando la versión más actual.
+    Ambos listados se unen por código y contenido y conservan las versiones observadas.
     El cursor reciente solo avanza tras completar ambas consultas y la escritura.
     """
     if now < PILOT_START.astimezone(timezone.utc):
@@ -375,23 +384,11 @@ def monitor_actualidad(db, ticket, now):
           f"{iso(desde_api)} → {iso(hasta_api)}", flush=True)
     publicaciones = fetch_publications(ticket, desde_api, hasta_api)
     cambios = fetch_changes(ticket, desde_api, hasta_api)
-    unique = {}
-    fuera_periodo = 0
-    for item in publicaciones + cambios:
-        # Solo procesos publicados desde el inicio; modificaciones de
-        # compras anteriores no entran aunque hayan cambiado hoy.
-        if not pertenece_piloto(item):
-            fuera_periodo += 1
-            continue
-        record, digest = normalize(item)
-        code = record["codigo"]
-        old = unique.get(code)
-        if old is None or parse_dt(record["fecha_ultimo_cambio"]) >= parse_dt(old[0]["fecha_ultimo_cambio"]):
-            unique[code] = (record, digest)
-    for code, (record, digest) in unique.items():
-        guardar_oportunidad(db, code, record, digest)
+    items = [item for item in publicaciones + cambios if pertenece_piloto(item)]
+    fuera_periodo = len(publicaciones) + len(cambios) - len(items)
+    unique = guardar_versiones(db, items)
     db.save_cursor(hasta, len(unique), fuente=RECENT_CURSOR)
-    nuevas_hoy = sum(1 for record, _ in unique.values()
+    nuevas_hoy = sum(1 for record in unique.values()
                     if record.get("fecha_publicacion")
                     and parse_dt(record["fecha_publicacion"]).astimezone(CHILE_TZ).date()
                     == now.astimezone(CHILE_TZ).date())

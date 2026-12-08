@@ -123,7 +123,8 @@ class ActualidadTest(unittest.TestCase):
              patch("monitor_supabase.fetch_changes",return_value=[new,old]):
             n=monitor_actualidad(db,"ticket",NOW)
         self.assertEqual(n,1)
-        self.assertEqual(db.ingest[0]["p_registro"]["fecha_ultimo_cambio"],"2026-11-20T19:30:00Z")
+        self.assertEqual([e["p_registro"]["fecha_ultimo_cambio"] for e in db.ingest],
+                         ["2026-11-20T19:00:00Z", "2026-11-20T19:30:00Z"])
 
     def test_error_no_mueve_cursor(self):
         db=FakeDB()
@@ -159,9 +160,22 @@ class ActualidadTest(unittest.TestCase):
              patch("monitor_supabase.fetch_changes", return_value=[mod]):
             n = monitor_actualidad(db, "ticket", NOW)
         self.assertEqual(n, 2)
-        self.assertEqual(len(db.ingest), 2)
-        self.assertEqual(db.ingest[0]["p_registro"]["fecha_ultimo_cambio"],
+        self.assertEqual([e["p_registro"]["codigo"] for e in db.ingest],
+                         ["A-1-COT26", "A-1-COT26", "B-1-COT26"])
+        self.assertEqual(db.ingest[1]["p_registro"]["fecha_ultimo_cambio"],
                          "2026-11-20T19:30:00Z")
+
+    def test_variantes_misma_hora_y_reintento_entre_listados(self):
+        db = FakeDB()
+        item = compra("VAR-1-COT26", "2026-11-20T19:30:00Z", "2026-11-20 19:00")
+        primera = dict(item, convocatoria={"estado_convocatoria": 1})
+        segunda = dict(item, convocatoria={"estado_convocatoria": 2})
+        with patch("monitor_supabase.fetch_publications", return_value=[primera]), \
+             patch("monitor_supabase.fetch_changes", return_value=[primera, segunda, segunda]):
+            self.assertEqual(monitor_actualidad(db, "ticket", NOW), 1)
+        self.assertEqual([e["p_registro"]["datos_originales"]["convocatoria"]["estado_convocatoria"]
+                          for e in db.ingest], [1, 2])
+        self.assertEqual(db.cursors, [(NOW, 1, RECENT_CURSOR)])
 
     def test_error_publicaciones_no_guarda_cursor_ni_llama_cambios(self):
         db = FakeDB()

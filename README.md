@@ -38,6 +38,7 @@ python -m unittest -v test_actualidad.py test_horario_faro.py test_recuperacion_
 
 - `MONITOREO_ACTUALIDAD.md`: arquitectura y limitaciones actuales.
 - `supabase/sql/faro_guardar_oportunidad.sql`: función de persistencia.
+- [Retención y almacenamiento](RETENCION_Y_ESPACIO.md) explica la deduplicación, los criterios del piloto y la simulación de depuración.
 - `archivo/`: scripts, workflow y documentos de pruebas anteriores;
   consultar `archivo/README.md`.
 - `state.json`: historial del monitor antiguo, conservado **sin cambios**;
