@@ -1,4 +1,4 @@
--- No aplicar hasta validar en entorno aislado.
+-- Validado en Neon: ocho conexiones independientes, vencimiento y cupos.
 -- Comparte el cerrojo y presupuesto de Bestia 2.
 -- Conserva dos cupos para consultas comerciales.
 -- La reserva de retención no crea dependencias comerciales permanentes.
@@ -46,3 +46,9 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.faro_reservar(bigint,text) FROM public, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.faro_reservar(bigint,text) TO service_role;
+
+CREATE OR REPLACE VIEW public.faro_cupos_detalle WITH (security_invoker=true) AS
+SELECT greatest(0::bigint,5-(SELECT count(*) FROM public.faro_intentos_detalle WHERE reservado_at>now()-interval '15 minutes')-(SELECT count(*) FROM public.faro_intentos_retencion WHERE reservado_at>now()-interval '15 minutes')) AS libres;
+REVOKE ALL ON public.faro_cupos_detalle FROM public, anon, authenticated;
+GRANT SELECT ON public.faro_cupos_detalle TO service_role;
+CREATE INDEX IF NOT EXISTS faro_intentos_retencion_reservado_idx ON public.faro_intentos_retencion(reservado_at);
