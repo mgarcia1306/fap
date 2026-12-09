@@ -1,5 +1,8 @@
 """Prepara el correo como archivo .eml, sin transporte SMTP."""
 from email.message import EmailMessage
+from collections import defaultdict
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from html import escape
 from io import BytesIO
 from pathlib import Path
@@ -15,10 +18,22 @@ def preparar_correo(cliente, filas, plantilla=None):
     libro = Workbook()
     hoja = libro.active
     hoja.title = "Compras Ágiles"
-    hoja.append(["Código","Título","Región","Cierre","Llamado","URL"])
+    zona = ZoneInfo("America/Santiago")
+    tarjetas = defaultdict(list)
+    def fecha_local(valor):
+        if not valor:
+            return None
+        fecha = datetime.fromisoformat(str(valor).replace("Z", "+00:00"))
+        return fecha.astimezone(zona).replace(tzinfo=None) if fecha.tzinfo else fecha
+
+    def mostrar(valor):
+        return escape(str(valor)) if valor is not None and valor != "" else "No disponible"
+
+    hoja.append(["Código","Título","Región","Cierre","Llamado","URL","Organismo","Monto disponible","Moneda","Publicación (Chile)","Proveedores participantes"])
     for fila in filas:
-        hoja.append([fila["codigo"],fila["titulo"],fila["region_codigo"],str(fila["fecha_cierre"]),
-                     int(fila["convocatoria"]),"Abrir ficha"])
+        hoja.append([fila["codigo"],fila["titulo"],fila["region_codigo"],fecha_local(fila["fecha_cierre"]),
+                     int(fila["convocatoria"]),"Abrir ficha",fila.get("organismo"),fila.get("monto"),
+                     fila.get("moneda"),fecha_local(fila.get("fecha_publicacion")),fila.get("proveedores_participantes")])
         for celda in hoja[hoja.max_row]:
             if isinstance(celda.value,str):
                 celda.data_type = "s"
@@ -26,8 +41,20 @@ def preparar_correo(cliente, filas, plantilla=None):
         link = hoja.cell(hoja.max_row,6)
         link.hyperlink = "https://buscador.mercadopublico.cl/ficha?code="+quote(fila["codigo"],safe="")
         link.style = "Hyperlink"
+        hoja.cell(hoja.max_row,8).number_format = '#,##0.##'
+        for columna in (4,10):
+            hoja.cell(hoja.max_row,columna).number_format = 'dd-mm-yyyy hh:mm'
+        cierre = fecha_local(fila["fecha_cierre"])
+        tarjetas[fila["region_codigo"]].append(
+            f'<p><strong>{mostrar(fila["titulo"])}</strong><br>{mostrar(fila["codigo"])} · '
+            f'{mostrar(fila.get("organismo"))}<br>Monto: {mostrar(fila.get("monto"))} '
+            f'{mostrar(fila.get("moneda"))}<br>Cierre en Chile: {mostrar(cierre)}<br>'
+            f'Convocatoria: {mostrar(fila["convocatoria"])} · Participantes: '
+            f'{mostrar(fila.get("proveedores_participantes"))}<br>'
+            f'<a href="{escape(link.hyperlink.target, quote=True)}">Abrir ficha en Mercado Público</a></p>'
+        )
         hoja.row_dimensions[hoja.max_row].height = 30
-    for columna, ancho in zip("ABCDEF",(23,45,12,30,12,18)):
+    for columna, ancho in zip("ABCDEFGHIJK",(23,45,12,30,12,18,36,22,13,24,22)):
         hoja.column_dimensions[columna].width = ancho
     tabla = Table(displayName="TablaCompraAgil",ref=hoja.dimensions)
     tabla.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2",showRowStripes=True)
@@ -43,6 +70,11 @@ def preparar_correo(cliente, filas, plantilla=None):
                        region=", ".join(sorted({str(f["region_codigo"]) for f in filas})))
         html = Path(plantilla).read_text(encoding="utf-8")
         html = re.sub(r"\{\{(\w+)\}\}",lambda m:escape(str(valores[m[1]])),html)
+        detalle = [f'<p>Informe del {datetime.now(zona):%d-%m-%Y}</p>']
+        for region, items in sorted(tarjetas.items()):
+            detalle.append(f'<h3>Región {mostrar(region)} · {len(items)} oportunidades</h3>')
+            detalle.extend(items)
+        html = html.replace("<!-- oportunidades -->", "".join(detalle))
         mensaje.add_alternative(html,subtype="html")
         parte = mensaje.get_payload()[-1]
         for cid,archivo in (("logo_header","logo.png"),("faro_footer","faro.png")):

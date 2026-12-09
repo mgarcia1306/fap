@@ -35,6 +35,16 @@ def response(ticket,codigo):
     return {"success":"OK","payload":{"codigo":codigo,"productos_solicitados":[{"codigo_producto":"123","cantidad":2}],"proveedores_cotizando":[{"correo":"privado"}]}}
 
 class MotorTest(unittest.TestCase):
+    def test_turnos_de_detalle(self):
+        from datetime import datetime, timezone
+        from motor_alertas import alternar_regiones
+        filas = [{"region_codigo":r} for r in [5]*20+[13]*20]
+        for minuto in (0, 15):
+            turno = datetime(2026,12,9,0,minuto,tzinfo=timezone.utc)
+            regiones = [f["region_codigo"] for f in alternar_regiones(filas, turno)]
+            self.assertEqual(set(regiones[:2]), {5,13})
+            self.assertLessEqual(abs(regiones[:5].count(5)-regiones[:5].count(13)),1)
+
     def test_union_de_coberturas(self):
         from motor_alertas import candidatos
         from unittest.mock import Mock

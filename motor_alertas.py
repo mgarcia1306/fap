@@ -1,4 +1,5 @@
 """Motor FARO independiente. Simulación por defecto; sin envío de alertas."""
+from collections import defaultdict, deque
 import argparse
 import hashlib
 import json
@@ -69,6 +70,22 @@ def candidatos(db, region=None, perfiles=None):
         ultimo = page[-1]["id"]
     return sorted(rows, key=lambda r:(parse_dt(r["fecha_cierre"]),r["id"]))
 
+def alternar_regiones(filas, ahora):
+    """Conserva la urgencia dentro de cada región y rota el primer turno."""
+    grupos = defaultdict(deque)
+    for fila in filas:
+        grupos[fila["region_codigo"]].append(fila)
+    if not grupos:
+        return
+    regiones = deque(sorted(grupos, key=lambda codigo: (codigo is None, codigo)))
+    regiones.rotate(-(int(ahora.timestamp()) // 900 % len(regiones)))
+    while regiones:
+        region = regiones.popleft()
+        yield grupos[region].popleft()
+        if grupos[region]:
+            regiones.append(region)
+
+
 def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail,
         perfiles=None, persistir=False, ahora=None):
     if not 0 <= limite <= 5:
@@ -81,7 +98,12 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
     if perfiles == []:
         return result
     presupuesto_agotado = False
-    for row in candidatos(db, region, perfiles):
+    filas = candidatos(db, region, perfiles)
+    # Los detalles en caché se evalúan sin gastar el cupo de ChileCompra.
+    cached = (f for f in filas if f["productos_solicitados"] is not None)
+    pendientes = (f for f in filas if f["productos_solicitados"] is None)
+    from itertools import chain
+    for row in chain(cached, alternar_regiones(pendientes, ahora)):
         compatibles = [p for p in (perfiles or []) if p["activo"] and
                        (not p["regiones"] or row["region_codigo"] in p["regiones"])]
         if perfiles is not None and not compatibles:

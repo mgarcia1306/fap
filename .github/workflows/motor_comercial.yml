@@ -2,6 +2,10 @@ name: FARO - Piloto comercial manual
 on:
   workflow_dispatch:
     inputs:
+      entrega_piloto:
+        description: "Envío extraordinario restringido al cliente ficticio activado"
+        type: boolean
+        default: false
       enriquecer:
         description: "Reservar hasta cinco detalles y encolar para perfiles activos de FARO"
         type: boolean
@@ -22,7 +26,8 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install openpyxl==3.1.5
       - run: python -m unittest discover -q
-      - name: Perfiles de FARO · Los Ríos
+      - name: Perfiles de FARO
+        if: ${{ !inputs.entrega_piloto }}
         env:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
@@ -33,3 +38,15 @@ jobs:
           args=()
           if [[ "$ENRIQUECER" == "true" ]]; then args+=(--enriquecer --encolar); fi
           python motor_alertas.py --borradores "$RUNNER_TEMP/correos" "${args[@]}"
+
+      - name: Enviar informe extraordinario del piloto
+        if: ${{ inputs.entrega_piloto }}
+        env:
+          SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
+          FARO_PILOT_EMAIL: ${{ secrets.FARO_PILOT_EMAIL }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
+        run: python entrega_piloto.py

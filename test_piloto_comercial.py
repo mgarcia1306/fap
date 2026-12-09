@@ -96,3 +96,46 @@ class PerfilesFormulario(unittest.TestCase):
         db=Mock()
         self.assertEqual(run(db,perfiles=[])["consultas"],0)
         db.request.assert_not_called()
+
+class EntregaPiloto(unittest.TestCase):
+    def simular(self, error=None):
+        from entrega_piloto import entregar
+        perfil = dict(id="test",activo=True,plan="prueba",regiones=[5,13],terminos=["aseo"])
+        f = dict(id=1,version="abc",codigo="FICTICIA",titulo="=aseo",region_codigo=5,
+                 fecha_cierre="2099-01-01T15:00:00Z",convocatoria="1",elegible_alerta=True,
+                 productos_solicitados=[dict(nombre="servicios de aseo")])
+        estado = ["pendiente"]
+        def request(tabla, metodo, params=None, data=None, prefer=None):
+            if tabla.startswith("rpc/"):
+                return True
+            if params["estado_entrega"] != "eq."+estado[-1]:
+                return []
+            estado.append(data["estado_entrega"])
+            return [f]
+        db, smtp = Mock(), Mock()
+        db.request.side_effect = request
+        smtp.send_message.side_effect = error
+        with patch("entrega_piloto.destinatario",return_value="piloto@example.test"), patch("entrega_piloto.candidatos",return_value=[f]), patch("entrega_piloto.perfil_piloto",return_value=(perfil,"Mónica")):
+            if error:
+                with self.assertRaises(type(error)):
+                    entregar(db,perfil,"Mónica",smtp)
+            else:
+                entregar(db,perfil,"Mónica",smtp)
+            self.assertEqual(entregar(db,perfil,"Mónica",smtp),"sin oportunidades nuevas")
+        smtp.send_message.assert_called_once()
+        llamada = smtp.send_message.call_args
+        self.assertEqual(llamada.kwargs,dict(from_addr="faro.radar@gmail.com",to_addrs=["piloto@example.test"]))
+        mensaje = llamada.args[0]
+        self.assertIn("FICTICIA", mensaje.get_body(preferencelist=("html",)).get_content())
+        adjunto = next(mensaje.iter_attachments())
+        hoja = load_workbook(BytesIO(adjunto.get_payload(decode=True))).active
+        self.assertEqual((hoja["A2"].value,hoja["B2"].data_type),("FICTICIA","s"))
+        return estado[-1]
+
+    def test_aceptacion_y_deduplicacion(self):
+        self.assertEqual(self.simular(),"aceptada")
+
+    def test_incierto_y_rechazado(self):
+        import smtplib
+        self.assertEqual(self.simular(smtplib.SMTPServerDisconnected()),"incierta")
+        self.assertEqual(self.simular(smtplib.SMTPDataError(550,b"rejected")),"fallida")
