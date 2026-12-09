@@ -1,0 +1,22 @@
+name: FARO - Verificar retencion piloto
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: faro-retencion-piloto
+  cancel-in-progress: false
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python verificar_retencion.py
