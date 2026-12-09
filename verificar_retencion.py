@@ -36,6 +36,13 @@ def run(db, ticket, fetch=fetch_detail):
         return "reserva_denegada"
     response = fetch(ticket, CODIGO)
     if not comparar(row["datos_originales"], response, datetime.now(CHILE_TZ)):
+        p = response.get("payload") or {}
+        if not isinstance(p, dict):
+            p = {}
+        raw = row["datos_originales"]
+        def campos(item):
+            return {k:item.get(k) for k in ("codigo","estado","convocatoria","fechas")}
+        print(json.dumps({"success":response.get("success"),"almacenado":campos(raw),"oficial":campos(p)},ensure_ascii=False))
         return "discrepancia"
     actual = db.request("oportunidades", params={"id":"eq."+str(row["id"]),"select":"id,datos_originales"})
     if actual != rows:
