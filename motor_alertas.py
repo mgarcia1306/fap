@@ -11,8 +11,6 @@ from monitor_supabase import Store, API_URL, parse_dt
 from matching_alertas import evaluar, clave_alerta
 from perfiles_alertas import cargar_perfiles, proxima_entrega, URL_RADAR
 
-PRIORIDAD = re.compile(r"ferreter|construcci[oó]n|cemento|madera|pintura|tornillo|gasfiter|materiales|fijaci[oó]n", re.I)
-
 def huella(raw):
     return hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
@@ -45,21 +43,33 @@ def fetch_detail(ticket, codigo):
     with urlopen(req, timeout=35) as response:
         return json.load(response)
 
-def candidatos(db, region):
+def candidatos(db, region=None, perfiles=None):
+    filtro = None
+    if perfiles is not None:
+        activos = [perfil for perfil in perfiles if perfil["activo"]]
+        if not activos:
+            return []
+        if all(perfil["regiones"] for perfil in activos):
+            regiones = sorted({r for perfil in activos for r in perfil["regiones"]})
+            if region is not None and region not in regiones:
+                return []
+            filtro = "in.(" + ",".join(map(str, regiones)) + ")"
+    if region is not None:
+        filtro = f"eq.{region}"
     rows = []
     ultimo = 0
     while True:
         params = {"select":"*", "id":f"gt.{ultimo}", "order":"id.asc", "limit":200}
-        if region is not None:
-            params["region_codigo"] = f"eq.{region}"
+        if filtro:
+            params["region_codigo"] = filtro
         page = db.request("faro_candidatos", params=params)
         rows.extend(page)
         if len(page) < 200:
             break
         ultimo = page[-1]["id"]
-    return sorted(rows, key=lambda r:(not bool(PRIORIDAD.search(r.get("titulo") or "")),r["fecha_cierre"],r["id"]))
+    return sorted(rows, key=lambda r:(parse_dt(r["fecha_cierre"]),r["id"]))
 
-def run(db, region=14, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail,
+def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail,
         perfiles=None, persistir=False, ahora=None):
     if not 0 <= limite <= 5:
         raise ValueError("Límite piloto: 0 a 5")
@@ -71,7 +81,7 @@ def run(db, region=14, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail
     if perfiles == []:
         return result
     presupuesto_agotado = False
-    for row in candidatos(db,region):
+    for row in candidatos(db, region, perfiles):
         compatibles = [p for p in (perfiles or []) if p["activo"] and
                        (not p["regiones"] or row["region_codigo"] in p["regiones"])]
         if perfiles is not None and not compatibles:
@@ -123,7 +133,7 @@ def run(db, region=14, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--region",type=int,default=14)
+    p.add_argument("--region",type=int,choices=range(1,17))
     p.add_argument("--limite",type=int,default=5)
     p.add_argument("--enriquecer",action="store_true")
     p.add_argument("--encolar",action="store_true")

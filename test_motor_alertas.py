@@ -35,6 +35,21 @@ def response(ticket,codigo):
     return {"success":"OK","payload":{"codigo":codigo,"productos_solicitados":[{"codigo_producto":"123","cantidad":2}],"proveedores_cotizando":[{"correo":"privado"}]}}
 
 class MotorTest(unittest.TestCase):
+    def test_union_de_coberturas(self):
+        from motor_alertas import candidatos
+        from unittest.mock import Mock
+        db = Mock()
+        db.request.return_value = []
+        perfiles = [dict(activo=True, regiones=[5, 13]), dict(activo=True, regiones=[13, 8])]
+        candidatos(db, perfiles=perfiles)
+        self.assertEqual(db.request.call_args.kwargs["params"]["region_codigo"], "in.(5,8,13)")
+        perfiles.append(dict(activo=True, regiones=[]))
+        candidatos(db, perfiles=perfiles)
+        self.assertNotIn("region_codigo", db.request.call_args.kwargs["params"])
+        db.reset_mock()
+        candidatos(db, region=2, perfiles=perfiles[:2])
+        db.request.assert_not_called()
+
     def test_simulacion(self):
         db=FakeDB()
         r=run(db,fetch=lambda *a:self.fail("API llamada"))

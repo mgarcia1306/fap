@@ -32,4 +32,4 @@ jobs:
         run: |
           args=()
           if [[ "$ENRIQUECER" == "true" ]]; then args+=(--enriquecer --encolar); fi
-          python motor_alertas.py --region 14 --borradores "$RUNNER_TEMP/correos" "${args[@]}"
+          python motor_alertas.py --borradores "$RUNNER_TEMP/correos" "${args[@]}"

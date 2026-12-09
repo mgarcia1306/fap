@@ -58,7 +58,7 @@ def preparar_pendientes(db, perfiles, destino, ahora, plantilla=None,region=None
     import hashlib
     from matching_alertas import evaluar
     from motor_alertas import candidatos
-    candidatas = {f["id"]:f for f in candidatos(db,region)}
+    candidatas = {f["id"]:f for f in candidatos(db, region, perfiles)}
     Path(destino).mkdir(exist_ok=True,parents=True,mode=0o700)
     total = 0
     for perfil in perfiles:
