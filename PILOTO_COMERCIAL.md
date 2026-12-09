@@ -99,3 +99,7 @@ La revisión posterior sustituyó ese adaptador y su CSV ficticio en el flujo ma
 Las 58 pruebas locales incluyen lectura paginada, separación de credenciales, vigencia,
 consentimiento y salida con cero perfiles. La validación SQL en FARO fue de solo lectura.
 Queda pendiente verificar la credencial de clientes desde el runner operativo.
+
+## Destinatario del piloto
+
+El único destinatario permitido para la entrega extraordinaria es `faro.radar@gmail.com`. En Actions, `FARO_PILOT_EMAIL` y `SMTP_USER` deben identificar ese buzón exacto. El transporte comercial es Gmail SMTP. El alta y la activación se realizan antes mediante el formulario y Resend.

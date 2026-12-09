@@ -139,3 +139,13 @@ class EntregaPiloto(unittest.TestCase):
         import smtplib
         self.assertEqual(self.simular(smtplib.SMTPServerDisconnected()),"incierta")
         self.assertEqual(self.simular(smtplib.SMTPDataError(550,b"rejected")),"fallida")
+
+class DestinatarioExclusivo(unittest.TestCase):
+    def test_buzon_exacto(self):
+        from entrega_piloto import destinatario
+        with patch.dict("os.environ", {"FARO_PILOT_EMAIL": "faro.radar@gmail.com"}):
+            self.assertEqual(destinatario(), "faro.radar@gmail.com")
+        for otro in ("faro.radar+01@gmail.com", "otro@example.test"):
+            with self.subTest(otro=otro), patch.dict("os.environ", {"FARO_PILOT_EMAIL": otro}):
+                with self.assertRaises(ValueError):
+                    destinatario()

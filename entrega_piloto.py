@@ -12,7 +12,7 @@ from motor_alertas import candidatos, run
 from perfiles_alertas import COLUMNAS, URL_RADAR, pagina_clientes, perfil_comercial
 from reporte_alertas import preparar_correo
 
-DESTINO_SHA256 = "017035a8332236a45482f99ba9d7fd3dbce705ad4cd6e313677a40dd6a3720ec"
+DESTINO_SHA256 = "a746f66b525d9f5180b2760834811a83ca17a11d7fc7a5c994b2e76decbbc78f"
 ORIGEN = "faro.radar@gmail.com"
 EMPRESA = "FARO TEST — Servicios Ambientales"
 
