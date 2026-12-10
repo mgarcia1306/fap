@@ -2,6 +2,7 @@
 import json
 import os
 from datetime import datetime
+from urllib.error import HTTPError
 from monitor_supabase import Store, CHILE_TZ
 from motor_alertas import fetch_detail
 
@@ -54,6 +55,9 @@ if __name__ == "__main__":
         raise SystemExit("Proyecto incorrecto")
     try:
         resultado = run(Store(), os.environ["CHILECOMPRA_TICKET"])
+    except HTTPError as exc:
+        print(json.dumps({"http_status":exc.code,"retry_after":exc.headers.get("Retry-After") if exc.headers else None}))
+        resultado = "error_HTTPError"
     except Exception as exc:
         resultado = "error_" + type(exc).__name__
     print(json.dumps({"codigo":CODIGO,"resultado":resultado}))
