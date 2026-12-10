@@ -1,0 +1,37 @@
+name: FARO - Pruebas aisladas de retención
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, retencion/recuperacion-versionada]
+    paths:
+      - 'reconciliar_archivado.py'
+      - 'supabase/sql/*archiv*.sql'
+      - 'supabase/sql/*manifiesto.sql'
+      - 'supabase/sql/faro_evidencia_retencion.sql'
+      - 'supabase/sql/faro_reconciliar_descarte.sql'
+      - 'pruebas/test_puente_retencion.py'
+      - '.github/workflows/pruebas_retencion.yml'
+permissions:
+  contents: read
+jobs:
+  puente:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'psycopg[binary]>=3.2,<4' 'pgserver==0.1.4'
+      - run: python -m unittest discover -v -s pruebas
+  disponibilidad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Comprobar presencia de secretos de integración sin mostrar valores
+        env:
+          NEON_PRESENTE: ${{ secrets.NEON_DATABASE_URL != '' }}
+          RADAR_PRESENTE: ${{ secrets.SUPABASE_SECRET_KEY != '' }}
+        run: |
+          echo "NEON_DATABASE_URL disponible = $NEON_PRESENTE"
+          echo "SUPABASE_SECRET_KEY disponible = $RADAR_PRESENTE"
