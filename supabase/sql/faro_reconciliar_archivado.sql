@@ -25,6 +25,9 @@ BEGIN
     public.faro_huella_conjunto(p_ficha,p_historial) IS DISTINCT FROM c.huella_conjunto THEN
   RAISE EXCEPTION 'El conjunto no coincide con la evidencia de origen';
  END IF;
+ IF to_jsonb(f)::text IS DISTINCT FROM p_ficha::text THEN
+   RAISE EXCEPTION 'La ficha no es representable exactamente en el esquema operativo';
+ END IF;
  -- Relecturas tardías ya presentes en el respaldo no necesitan reactivar la ficha.
  IF NOT EXISTS (
     SELECT FROM public.faro_reconciliacion_archivado q0 WHERE q0.fuente=c.fuente AND q0.codigo=c.codigo
@@ -40,6 +43,12 @@ BEGIN
   IF h.oportunidad_id IS DISTINCT FROM f.id THEN RAISE EXCEPTION 'Historial ajeno'; END IF;
   INSERT INTO public.cambios_oportunidad OVERRIDING SYSTEM VALUE SELECT (h).*;
  END LOOP;
+ IF (SELECT public.faro_huella_conjunto(to_jsonb(o),
+         (SELECT jsonb_agg(to_jsonb(h0) ORDER BY h0.id) FROM public.cambios_oportunidad h0
+          WHERE h0.oportunidad_id=o.id))
+     FROM public.oportunidades o WHERE o.id=f.id) IS DISTINCT FROM c.huella_conjunto THEN
+   RAISE EXCEPTION 'Las filas restauradas difieren del origen';
+ END IF;
  FOR q IN SELECT * FROM public.faro_reconciliacion_archivado WHERE fuente=c.fuente AND codigo=c.codigo ORDER BY cambio,orden LOOP
   IF public.faro_guardar_oportunidad(q.registro,q.huella_entrada) IS DISTINCT FROM f.id THEN RAISE EXCEPTION 'Identidad alterada'; END IF;
  END LOOP;

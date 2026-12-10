@@ -15,6 +15,7 @@ import pgserver
 import psycopg
 from psycopg.conninfo import make_conninfo
 
+from pruebas.ensayo_servicios import CODIGO, IDENT, LOTE, migracion_ensayo
 from reconciliar_archivado import DestinoSQL, leer_version, procesar
 
 SQL = Path(__file__).resolve().parents[1] / "supabase" / "sql"
@@ -46,7 +47,7 @@ class Puente(unittest.TestCase):
                 CREATE TABLE oportunidades (
                   id bigint generated always as identity primary key, fuente text not null,
                   codigo text not null, titulo text, descripcion text, organismo text, region_codigo integer,
-                  estado_codigo text, estado_nombre text, monto numeric, moneda text,
+                  estado_codigo text, estado_nombre text, monto numeric(18,2), moneda text,
                   fecha_publicacion timestamptz, fecha_cierre timestamptz, fecha_ultimo_cambio timestamptz,
                   datos_originales jsonb not null default '{}', detectada_at timestamptz not null default now(),
                   actualizada_at timestamptz not null default now(), unique(fuente,codigo));
@@ -173,6 +174,19 @@ class Puente(unittest.TestCase):
         self.assertEqual(procesar(DestinoSQL(),'C'),[123456])
         with psycopg.connect(self.s) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM cambios_oportunidad WHERE oportunidad_id=123456").fetchone()[0],1)
+
+    def test_ensayo_de_servicios_completamente_temporal(self):
+        with psycopg.connect(self.s) as db:
+            db.execute(migracion_ensayo())
+            db.execute("SET LOCAL ROLE service_role")
+            db.execute("SET LOCAL TIME ZONE 'UTC'")
+            archivo = db.execute((Path(__file__).parent / "fixture_retencion.sql").read_text()).fetchone()
+            for _ in range(2):
+                ident, = db.execute("SELECT public.faro_ensayar_recuperacion(%s,%s,%s::jsonb,%s::jsonb)",
+                                    (CODIGO, LOTE, *archivo)).fetchone()
+                self.assertEqual(ident, IDENT)
+            self.assertIsNone(db.execute("SELECT to_regclass('pg_temp.oportunidades')").fetchone()[0])
+            self.assertEqual(db.execute("SELECT count(*) FROM public.oportunidades WHERE id=%s",(IDENT,)).fetchone()[0],0)
 
     def test_permisos(self):
         with psycopg.connect(self.s) as db:

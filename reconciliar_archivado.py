@@ -55,11 +55,14 @@ class DestinoREST:
     def aplicar(self, codigo, lote, archivo):
         if archivo is None:
             return self.store.request("rpc/faro_reconciliar_descarte", "POST", data={"p_codigo": codigo})
+        return self.enviar_archivo("faro_reconciliar_archivado", codigo, lote, archivo)
+
+    def enviar_archivo(self, rpc, codigo, lote, archivo):
         # Conservar el texto JSONB de PostgreSQL, incluida la escala numérica.
         ficha, historial = archivo
         body = ('{"p_codigo":' + json.dumps(codigo) + ',"p_lote":' + json.dumps(str(lote))
                 + ',"p_ficha":' + ficha + ',"p_historial":' + historial + '}')
-        req = Request(self.store.url + "/rpc/faro_reconciliar_archivado", method="POST",
+        req = Request(self.store.url + "/rpc/" + rpc, method="POST",
                       headers=self.store.headers, data=body.encode("utf-8"))
         with urlopen(req, timeout=30) as response:
             return json.load(response)
