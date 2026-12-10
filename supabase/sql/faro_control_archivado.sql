@@ -13,6 +13,21 @@ ALTER TABLE public.faro_control_archivado ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.faro_control_archivado FROM public, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.faro_control_archivado TO service_role;
 
+CREATE TABLE public.faro_reconciliacion_archivado (
+ fuente text NOT NULL,
+ codigo text NOT NULL,
+ cambio timestamptz NOT NULL,
+ huella text NOT NULL,
+ registro jsonb NOT NULL,
+ huella_entrada text NOT NULL,
+ recibido_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(fuente,codigo,cambio,huella),
+ FOREIGN KEY(fuente,codigo) REFERENCES public.faro_control_archivado(fuente,codigo)
+);
+ALTER TABLE public.faro_reconciliacion_archivado ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.faro_reconciliacion_archivado FROM public, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.faro_reconciliacion_archivado TO service_role;
+
 CREATE OR REPLACE FUNCTION public.faro_guardar_oportunidad(p_registro jsonb, p_huella text)
 RETURNS bigint
 LANGUAGE plpgsql
@@ -50,8 +65,12 @@ begin
          encode(sha256(convert_to(datos::text,'UTF8')),'hex') = control.huella_payload) then
         return control.oportunidad_id;
       end if;
-      -- Un cambio nuevo requiere reconciliación; no avanzar el cursor ni perder identidad.
-      raise exception 'FARO: oportunidad archivada requiere reconciliacion: %', codigo_entrada;
+      -- Conservar la modificación íntegra antes de permitir avanzar el cursor.
+      insert into public.faro_reconciliacion_archivado(fuente,codigo,cambio,huella,registro,huella_entrada)
+      values ('compra_agil_v2',codigo_entrada,cambio,
+        encode(sha256(convert_to(datos::text,'UTF8')),'hex'),p_registro,p_huella)
+      on conflict do nothing;
+      return control.oportunidad_id;
     end if;
   end if;
   select exists (
