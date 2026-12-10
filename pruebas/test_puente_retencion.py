@@ -30,6 +30,7 @@ class Puente(unittest.TestCase):
         with psycopg.connect(cls.pg.get_uri(), autocommit=True) as db:
             for rol in ("anon", "authenticated", "service_role", "lector_neon"):
                 db.execute(f"CREATE ROLE {rol}")
+            db.execute("ALTER ROLE service_role BYPASSRLS")
             db.execute("CREATE DATABASE radar_prueba")
             db.execute("CREATE DATABASE historico_prueba")
         cls.s = cls.pg.get_uri(database="radar_prueba")
