@@ -20,13 +20,25 @@ def comparar(raw, response, ahora):
             return False
         if str((item.get("convocatoria") or {}).get("estado_convocatoria")) != "2":
             return False
-    fechas = p.get("fechas") or {}
-    originales = raw.get("fechas") or {}
-    for key in ("fecha_publicacion", "fecha_ultimo_cambio", "fecha_cierre", "fecha_cierre_segundo_llamado"):
-        if not fechas.get(key) or fechas[key] != originales.get(key):
+    def minuto(value):
+        if not isinstance(value, str) or not value:
+            raise ValueError("Fecha ausente")
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None, second=0, microsecond=0)
+    try:
+        fechas = p.get("fechas") or {}
+        originales = raw.get("fechas") or {}
+        for key in ("fecha_publicacion", "fecha_ultimo_cambio", "fecha_cierre"):
+            if minuto(fechas.get(key)) != minuto(originales.get(key)):
+                return False
+        for key in ("fecha_cierre_primer_llamado", "fecha_cierre_segundo_llamado"):
+            if minuto(p["convocatoria"].get(key)) != minuto(originales.get(key)):
+                return False
+        if fechas.get("fecha_cancelacion") is not None:
             return False
-    cierre = datetime.fromisoformat(fechas["fecha_cierre_segundo_llamado"].replace("Z", "+00:00"))
-    return cierre.replace(tzinfo=CHILE_TZ) < ahora
+        cierre = minuto(p["convocatoria"]["fecha_cierre_segundo_llamado"])
+        return cierre.replace(tzinfo=CHILE_TZ) < ahora
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
 
 def run(db, ticket, fetch=fetch_detail):
     rows = db.request("oportunidades", params={"codigo":"eq."+CODIGO,"fuente":"eq.compra_agil_v2","select":"id,datos_originales"})
