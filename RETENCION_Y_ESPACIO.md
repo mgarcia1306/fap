@@ -28,6 +28,10 @@ group by 1,2,3 order by 1,2,3;
 
 La vista reproduce la frontera del piloto del 20 de noviembre de 2026 a las 18:51 de Santiago usando la hora de pared de la publicación original. Una fecha ausente o ilegible excluye el registro. Se protegen todas las publicadas, las cerradas pendientes, los estados inciertos, los primeros llamados desiertos con opción de reapertura y las compras con alertas, reservas o detalle comercial. La ventana de 14 días se cuenta desde la marca más reciente entre la fuente y la detección de versiones reales. Una relectura técnica no inicia otro plazo. Se contrastan la convocatoria, los plazos del segundo llamado, el último evento y la ficha vigente. El tamaño estimado suma filas de la oportunidad e historial. Los índices, el espacio libre por página y el espacio físico efectivamente devuelto requieren una medición distinta.
 
+## Cobertura histórica aceptada
+
+El 10 de diciembre de 2026 Mónica aceptó como incompleta la cobertura del 30 de noviembre entre las 09:38:01 y las 12:08:00 de Chile (12:38:01 a 15:08:00 UTC). El intervalo queda registrado sin recuperación retrospectiva. Para cada código siguen siendo obligatorios la verificación reciente en origen, la revisión de dependencias y la comprobación de identidad, versión, respaldo y restauración. La excepción se limita a ese intervalo.
+
 ## Primera eliminación y operación periódica
 
 1. Obtener los códigos con `decision='verificar_en_origen'`. Verificar en la ficha y el historial oficiales estado, último acto, llamados y plazos. Un seleccionado exige una OC identificada y una resolución efectiva. Una desierta de segundo llamado exige cierre definitivo. Una discrepancia, un proceso asociado pendiente o una ventana de cobertura incierta impide borrar. Si se usa la API autenticada, compartir el presupuesto del piloto de cinco consultas de detalle por 15 minutos con Bestia 2.

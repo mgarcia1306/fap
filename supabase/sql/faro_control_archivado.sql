@@ -1,5 +1,5 @@
 -- Registro mínimo: no contiene payloads ni datos comerciales.
-CREATE TABLE public.faro_control_archivado (
+CREATE TABLE IF NOT EXISTS public.faro_control_archivado (
  fuente text NOT NULL CHECK(fuente='compra_agil_v2'),
  codigo text NOT NULL CHECK(btrim(codigo)<>''),
  oportunidad_id bigint NOT NULL UNIQUE,
@@ -13,7 +13,7 @@ ALTER TABLE public.faro_control_archivado ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.faro_control_archivado FROM public, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.faro_control_archivado TO service_role;
 
-CREATE TABLE public.faro_reconciliacion_archivado (
+CREATE TABLE IF NOT EXISTS public.faro_reconciliacion_archivado (
  fuente text NOT NULL,
  codigo text NOT NULL,
  cambio timestamptz NOT NULL,
@@ -61,7 +61,7 @@ begin
     select * into control from public.faro_control_archivado
     where fuente='compra_agil_v2' and codigo=codigo_entrada;
     if found then
-      if cambio < control.ultimo_cambio or (cambio = control.ultimo_cambio and
+      if (control.destino = 'descarte' and cambio < control.ultimo_cambio) or (cambio = control.ultimo_cambio and
          encode(sha256(convert_to(datos::text,'UTF8')),'hex') = control.huella_payload) then
         return control.oportunidad_id;
       end if;
