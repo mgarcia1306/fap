@@ -59,7 +59,7 @@ class Puente(unittest.TestCase):
                   datos_cambio jsonb not null default '{}', unique(oportunidad_id,huella_cambio));
             """)
             for nombre in ("faro_control_archivado", "faro_evidencia_retencion",
-                           "faro_reconciliar_archivado", "faro_reconciliar_descarte"):
+                           "faro_reconciliar_archivado", "faro_reconciliar_descarte", "faro_impedir_alta_archivada"):
                 db.execute((SQL / (nombre + ".sql")).read_text())
             db.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON oportunidades,cambios_oportunidad TO service_role")
             db.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO service_role")
@@ -187,6 +187,15 @@ class Puente(unittest.TestCase):
                 self.assertEqual(ident, IDENT)
             self.assertIsNone(db.execute("SELECT to_regclass('pg_temp.oportunidades')").fetchone()[0])
             self.assertEqual(db.execute("SELECT count(*) FROM public.oportunidades WHERE id=%s",(IDENT,)).fetchone()[0],0)
+
+    def test_insercion_directa_de_ficha_archivada(self):
+        self.archivar_fixture("DIRECTA", uuid4())
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            with psycopg.connect(os.environ["SUPABASE_DATABASE_URL"]) as db:
+                db.execute("INSERT INTO oportunidades(fuente,codigo) VALUES('compra_agil_v2','DIRECTA')")
+        with psycopg.connect(self.s) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM oportunidades WHERE codigo='DIRECTA'").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM faro_control_archivado WHERE codigo='DIRECTA'").fetchone()[0],1)
 
     def test_permisos(self):
         with psycopg.connect(self.s) as db:
