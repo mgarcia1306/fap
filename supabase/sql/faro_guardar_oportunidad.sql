@@ -1,7 +1,7 @@
 CREATE OR REPLACE FUNCTION public.faro_guardar_oportunidad(p_registro jsonb, p_huella text)
-RETURNS bigint
-LANGUAGE plpgsql
-SET search_path TO ''
+ RETURNS bigint
+ LANGUAGE plpgsql
+ SET search_path TO ''
 AS $function$
 declare
   actual public.oportunidades%rowtype;
@@ -9,6 +9,7 @@ declare
   datos jsonb := p_registro->'datos_originales';
   codigo_entrada text := nullif(btrim(p_registro->>'codigo'), '');
   cambio timestamptz := (p_registro->>'fecha_ultimo_cambio')::timestamptz;
+  control public.faro_control_archivado%rowtype;
   conocida boolean;
   id_actual bigint;
   previo text;
@@ -16,7 +17,7 @@ declare
 begin
   if codigo_entrada is null or (p_registro->>'fuente') is distinct from 'compra_agil_v2'
      or cambio is null or nullif(btrim(p_huella), '') is null
-     or jsonb_typeof(datos) is distinct from 'object' then
+     or jsonb_typeof(datos) is distinct from 'object' or datos ? '_faro' then
     raise exception 'Registro FARO inválido';
   end if;
 
@@ -26,10 +27,26 @@ begin
   select o.* into actual from public.oportunidades o
   where o.fuente = 'compra_agil_v2' and o.codigo = codigo_entrada;
   id_actual := actual.id;
+  if id_actual is null then
+    select * into control from public.faro_control_archivado
+    where fuente='compra_agil_v2' and codigo=codigo_entrada;
+    if found then
+      if (control.destino = 'descarte' and cambio < control.ultimo_cambio) or (cambio = control.ultimo_cambio and
+         encode(sha256(convert_to(datos::text,'UTF8')),'hex') = control.huella_payload) then
+        return control.oportunidad_id;
+      end if;
+      -- Conservar la modificación íntegra antes de permitir avanzar el cursor.
+      insert into public.faro_reconciliacion_archivado(fuente,codigo,cambio,huella,registro,huella_entrada)
+      values ('compra_agil_v2',codigo_entrada,cambio,
+        encode(sha256(convert_to(datos::text,'UTF8')),'hex'),p_registro,p_huella)
+      on conflict do nothing;
+      return control.oportunidad_id;
+    end if;
+  end if;
   select exists (
     select from public.cambios_oportunidad h
     where h.oportunidad_id = id_actual and h.fecha_cambio_fuente = cambio
-      and h.datos_cambio = datos
+      and h.datos_cambio->>'sha256' = encode(sha256(convert_to(datos::text,'UTF8')),'hex')
   ) into conocida;
 
   -- Un reenvío de una variante anterior con la misma hora no revierte la ficha.
@@ -85,7 +102,7 @@ begin
   if conocida then
     return id_actual;
   end if;
-  -- La igualdad anterior reconoce también huellas históricas y normalizadores antiguos.
+  -- La huella del evento corresponde al JSON completo de origen.
   -- La marca binaria no depende de TimeZone. Un conflicto de hash inesperado falla
   -- visiblemente en la restricción UNIQUE y deja el cursor en su posición anterior.
   huella := p_huella;
@@ -98,7 +115,7 @@ begin
   order by h.fecha_cambio_fuente desc, h.id desc limit 1;
   insert into public.cambios_oportunidad
     (oportunidad_id,fecha_cambio_fuente,estado_anterior,estado_nuevo,huella_cambio,datos_cambio)
-  values (id_actual,cambio,previo,p_registro->>'estado_codigo',huella,datos);
+  values (id_actual,cambio,previo,p_registro->>'estado_codigo',huella,public.faro_evento_compacto(datos));
 
   -- Un evento tardío modifica únicamente el enlace del sucesor inmediato.
   if actual.fecha_ultimo_cambio > cambio then
@@ -113,5 +130,5 @@ begin
 end
 $function$;
 
-revoke all on function public.faro_guardar_oportunidad(jsonb,text) from public, anon, authenticated;
-grant execute on function public.faro_guardar_oportunidad(jsonb,text) to service_role;
+REVOKE ALL ON FUNCTION public.faro_guardar_oportunidad(jsonb,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.faro_guardar_oportunidad(jsonb,text) TO service_role;

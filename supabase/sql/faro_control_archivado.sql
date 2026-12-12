@@ -29,9 +29,9 @@ REVOKE ALL ON public.faro_reconciliacion_archivado FROM public, anon, authentica
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.faro_reconciliacion_archivado TO service_role;
 
 CREATE OR REPLACE FUNCTION public.faro_guardar_oportunidad(p_registro jsonb, p_huella text)
-RETURNS bigint
-LANGUAGE plpgsql
-SET search_path TO ''
+ RETURNS bigint
+ LANGUAGE plpgsql
+ SET search_path TO ''
 AS $function$
 declare
   actual public.oportunidades%rowtype;
@@ -47,7 +47,7 @@ declare
 begin
   if codigo_entrada is null or (p_registro->>'fuente') is distinct from 'compra_agil_v2'
      or cambio is null or nullif(btrim(p_huella), '') is null
-     or jsonb_typeof(datos) is distinct from 'object' then
+     or jsonb_typeof(datos) is distinct from 'object' or datos ? '_faro' then
     raise exception 'Registro FARO inválido';
   end if;
 
@@ -76,7 +76,7 @@ begin
   select exists (
     select from public.cambios_oportunidad h
     where h.oportunidad_id = id_actual and h.fecha_cambio_fuente = cambio
-      and h.datos_cambio = datos
+      and h.datos_cambio->>'sha256' = encode(sha256(convert_to(datos::text,'UTF8')),'hex')
   ) into conocida;
 
   -- Un reenvío de una variante anterior con la misma hora no revierte la ficha.
@@ -132,7 +132,7 @@ begin
   if conocida then
     return id_actual;
   end if;
-  -- La igualdad anterior reconoce también huellas históricas y normalizadores antiguos.
+  -- La huella del evento corresponde al JSON completo de origen.
   -- La marca binaria no depende de TimeZone. Un conflicto de hash inesperado falla
   -- visiblemente en la restricción UNIQUE y deja el cursor en su posición anterior.
   huella := p_huella;
@@ -145,7 +145,7 @@ begin
   order by h.fecha_cambio_fuente desc, h.id desc limit 1;
   insert into public.cambios_oportunidad
     (oportunidad_id,fecha_cambio_fuente,estado_anterior,estado_nuevo,huella_cambio,datos_cambio)
-  values (id_actual,cambio,previo,p_registro->>'estado_codigo',huella,datos);
+  values (id_actual,cambio,previo,p_registro->>'estado_codigo',huella,public.faro_evento_compacto(datos));
 
   -- Un evento tardío modifica únicamente el enlace del sucesor inmediato.
   if actual.fecha_ultimo_cambio > cambio then
@@ -160,5 +160,5 @@ begin
 end
 $function$;
 
-revoke all on function public.faro_guardar_oportunidad(jsonb,text) from public, anon, authenticated;
-grant execute on function public.faro_guardar_oportunidad(jsonb,text) to service_role;
+REVOKE ALL ON FUNCTION public.faro_guardar_oportunidad(jsonb,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.faro_guardar_oportunidad(jsonb,text) TO service_role;

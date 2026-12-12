@@ -58,9 +58,10 @@ class Puente(unittest.TestCase):
                   estado_anterior text, estado_nuevo text, huella_cambio text not null,
                   datos_cambio jsonb not null default '{}', unique(oportunidad_id,huella_cambio));
             """)
-            for nombre in ("faro_control_archivado", "faro_evidencia_retencion",
+            for nombre in ("historial_compacto", "faro_control_archivado", "faro_evidencia_retencion",
                            "faro_reconciliar_archivado", "faro_reconciliar_descarte", "faro_impedir_alta_archivada"):
                 db.execute((SQL / (nombre + ".sql")).read_text())
+            db.execute((SQL / "proteccion_espacio.sql").read_text())
             db.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON oportunidades,cambios_oportunidad TO service_role")
             db.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO service_role")
         with psycopg.connect(cls.n) as db:
@@ -196,6 +197,20 @@ class Puente(unittest.TestCase):
         with psycopg.connect(self.s) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM oportunidades WHERE codigo='DIRECTA'").fetchone()[0],0)
             self.assertEqual(db.execute("SELECT count(*) FROM faro_control_archivado WHERE codigo='DIRECTA'").fetchone()[0],1)
+
+    def test_eventos_compactos_e_idempotencia(self):
+        for _ in range(2):
+            ident = self.evento("COMPACTA","publicada","2026-11-02T14:00Z","primera")
+        self.evento("COMPACTA","cerrada","2026-11-02T14:00Z","segunda")
+        self.evento("COMPACTA","publicada","2026-11-02T14:00Z","primera")
+        with psycopg.connect(self.s) as db:
+            filas = db.execute("""
+                SELECT estado_nuevo,datos_cambio->>'_faro',length(datos_cambio->>'sha256'),
+                       datos_cambio ? 'marca' FROM cambios_oportunidad WHERE oportunidad_id=%s ORDER BY id
+            """,(ident,)).fetchall()
+            self.assertEqual(filas,[('publicada','historial_v1',64,False),('cerrada','historial_v1',64,False)])
+            actual, = db.execute("SELECT datos_originales->>'marca' FROM oportunidades WHERE id=%s",(ident,)).fetchone()
+            self.assertEqual(actual,'segunda')
 
     def test_permisos(self):
         with psycopg.connect(self.s) as db:

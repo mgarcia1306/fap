@@ -1,11 +1,14 @@
--- Recuperación ligada a la versión del control, incluida cada fila de historial.
-DROP FUNCTION IF EXISTS public.faro_reconciliar_archivado(text,jsonb,jsonb);
-CREATE OR REPLACE FUNCTION public.faro_reconciliar_archivado(p_codigo text,p_lote uuid,p_ficha jsonb,p_historial jsonb)
-RETURNS bigint LANGUAGE plpgsql SET search_path TO '' SET timezone TO 'UTC' AS $$
+CREATE OR REPLACE FUNCTION public.faro_reconciliar_archivado(p_codigo text, p_lote uuid, p_ficha jsonb, p_historial jsonb)
+ RETURNS bigint
+ LANGUAGE plpgsql
+ SET search_path TO ''
+ SET "TimeZone" TO 'UTC'
+AS $function$
 DECLARE c public.faro_control_archivado%rowtype;
  f public.oportunidades%rowtype;
  h public.cambios_oportunidad%rowtype;
  q record;
+ raiz_compacta text;
 BEGIN
  PERFORM pg_advisory_xact_lock(hashtextextended('faro:compra_agil_v2:'||p_codigo,0));
  SELECT * INTO c FROM public.faro_control_archivado WHERE fuente='compra_agil_v2' AND codigo=p_codigo FOR UPDATE;
@@ -33,20 +36,26 @@ BEGIN
     SELECT FROM public.faro_reconciliacion_archivado q0 WHERE q0.fuente=c.fuente AND q0.codigo=c.codigo
       AND NOT EXISTS (SELECT FROM jsonb_array_elements(p_historial) AS e(fila)
                       WHERE (fila->>'fecha_cambio_fuente')::timestamptz=q0.cambio
-                        AND fila->'datos_cambio'=q0.registro->'datos_originales')
+                        AND public.faro_evento_compacto(fila->'datos_cambio')->>'sha256'=q0.huella)
  ) THEN
     DELETE FROM public.faro_reconciliacion_archivado WHERE fuente=c.fuente AND codigo=c.codigo;
     RETURN c.oportunidad_id;
  END IF;
+ -- El control certifica la versión original. Releer la proyección almacenada
+ -- después de restaurar, tanto para respaldos completos como compactos.
+ SELECT public.faro_huella_conjunto(p_ficha,
+   jsonb_agg(jsonb_set(e,'{datos_cambio}',public.faro_evento_compacto(e->'datos_cambio'))))
+ INTO raiz_compacta FROM jsonb_array_elements(p_historial) AS t(e);
  INSERT INTO public.oportunidades OVERRIDING SYSTEM VALUE SELECT (f).*;
  FOR h IN SELECT * FROM jsonb_populate_recordset(NULL::public.cambios_oportunidad,p_historial) LOOP
   IF h.oportunidad_id IS DISTINCT FROM f.id THEN RAISE EXCEPTION 'Historial ajeno'; END IF;
+  h.datos_cambio := public.faro_evento_compacto(h.datos_cambio);
   INSERT INTO public.cambios_oportunidad OVERRIDING SYSTEM VALUE SELECT (h).*;
  END LOOP;
  IF (SELECT public.faro_huella_conjunto(to_jsonb(o),
          (SELECT jsonb_agg(to_jsonb(h0) ORDER BY h0.id) FROM public.cambios_oportunidad h0
           WHERE h0.oportunidad_id=o.id))
-     FROM public.oportunidades o WHERE o.id=f.id) IS DISTINCT FROM c.huella_conjunto THEN
+     FROM public.oportunidades o WHERE o.id=f.id) IS DISTINCT FROM raiz_compacta THEN
    RAISE EXCEPTION 'Las filas restauradas difieren del origen';
  END IF;
  FOR q IN SELECT * FROM public.faro_reconciliacion_archivado WHERE fuente=c.fuente AND codigo=c.codigo ORDER BY cambio,orden LOOP
@@ -55,6 +64,7 @@ BEGIN
  DELETE FROM public.faro_reconciliacion_archivado WHERE fuente=c.fuente AND codigo=c.codigo;
  DELETE FROM public.faro_control_archivado WHERE fuente=c.fuente AND codigo=c.codigo;
  RETURN f.id;
-END $$;
-REVOKE ALL ON FUNCTION public.faro_reconciliar_archivado(text,uuid,jsonb,jsonb) FROM public,anon,authenticated;
+END $function$;
+
+REVOKE ALL ON FUNCTION public.faro_reconciliar_archivado(text,uuid,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.faro_reconciliar_archivado(text,uuid,jsonb,jsonb) TO service_role;

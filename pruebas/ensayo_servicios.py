@@ -18,6 +18,8 @@ def migracion_ensayo():
         "CREATE TEMP TABLE cambios_oportunidad (LIKE public.cambios_oportunidad INCLUDING ALL) ON COMMIT DROP",
         "ALTER TABLE pg_temp.cambios_oportunidad ADD FOREIGN KEY(oportunidad_id) REFERENCES pg_temp.oportunidades(id) ON DELETE CASCADE",
     ]
+    compactar = (SQL / "historial_compacto.sql").read_text(encoding="utf-8").split("-- Bloques comprimidos")[0]
+    instrucciones.append(compactar.replace("public.", "pg_temp."))
     for nombre in ("faro_control_archivado", "faro_evidencia_retencion",
                    "faro_reconciliar_archivado", "faro_reconciliar_descarte"):
         sql = (SQL / (nombre + ".sql")).read_text(encoding="utf-8")
