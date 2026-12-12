@@ -189,4 +189,18 @@ class PrioridadComercial(unittest.TestCase):
         self.assertFalse(vigente({"estado":{"codigo":"cancelada"}},f))
         self.assertFalse(evaluar(p,f,{"productos_solicitados":[{"nombre":"Jeringa veterinaria"}]}))
         self.assertFalse(evaluar(p,f,{"productos_solicitados":[{"nombre":"Vendas","codigo_producto":"42111111"}]}))
-        self.assertTrue(evaluar(p,f,{"productos_solicitados":[{"nombre":"Jeringa de 5 ml"}]}))
+        self.assertTrue(evaluar(p,f,{"productos_solicitados":[{"nombre":"Jeringa de 5 ml","codigo_producto":"42142601"}]}))
+
+    def test_rubro_y_producto_en_la_misma_linea(self):
+        from perfiles_alertas import aplicar_catalogo
+        from matching_alertas import evaluar
+        p=perfil_comercial(ficha(productos_estrella=["jeringas","guantes de látex"],
+                            rubros_macro=["Insumos médicos"]),AHORA)
+        with patch("perfiles_alertas.catalogo_faro",return_value={"insumos medicos":{"421322","421425"}}):
+            aplicar_catalogo(p)
+        f=dict(elegible_alerta=True,region_codigo=14,titulo="Jeringa")
+        detalle={"productos_solicitados":[{"nombre":"Jeringas de cromatografía","codigo_producto":"41122001"},
+                  {"nombre":"Tapas","codigo_producto":"42142511"}]}
+        self.assertFalse(evaluar(p,f,detalle))
+        detalle["productos_solicitados"].append({"descripcion":"CAJA DE GUANTES LATEX","codigo_producto":"42132201"})
+        self.assertTrue(evaluar(p,f,detalle))

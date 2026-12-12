@@ -67,8 +67,24 @@ def evaluar(perfil, oportunidad, detalle):
     filtros = perfil.get("codigos_producto",[])
     if not filtros and not perfil.get("terminos"):
         filtros = perfil.get("unspsc",[])
-    return (any(codigo_coincide(p.get("codigo_producto"),f) for p in productos for f in filtros)
-            or any(coincide(t,linea) for t in perfil.get("terminos",[]) for linea in lineas))
+    categorias = perfil.get("categorias") or perfil.get("codigos_rubro",[])
+    for p,linea in zip(productos,lineas):
+        codigo = p.get("codigo_producto")
+        if any(codigo_coincide(codigo,f) for f in filtros):
+            return True
+        # La categoría debe corresponder a la misma línea que el producto.
+        if categorias and not any(codigo_coincide(codigo,f) for f in categorias):
+            continue
+        if any(coincide(t,linea) for t in perfil.get("terminos",[])):
+            return True
+    return False
+
+
+def productos_coincidentes(perfil, fila):
+    if not evaluar(perfil,fila,fila):
+        return []
+    return [p for p in fila["productos_solicitados"]
+            if evaluar(perfil,fila,dict(fila,productos_solicitados=[p]))]
 
 
 def clave_alerta(cliente_id, oportunidad_id, convocatoria):

@@ -1,5 +1,8 @@
 """Perfiles comerciales de public.clientes del proyecto Supabase FARO."""
 import json
+import hashlib
+from functools import lru_cache
+from urllib.request import urlopen
 import os
 from http.client import HTTPSConnection
 from urllib.parse import urlencode
@@ -24,6 +27,28 @@ HOST_CLIENTES = "hgffemxgrfpmavwrijwf.supabase.co"
 URL_RADAR = "https://kqoxbbhazxlnqifzvfzh.supabase.co"
 COLUMNAS = ("rut_empresa,estado,plan,fecha_inicio,fecha_fin,acepta_terminos,acepta_alertas,"
             "cobertura_tipo,cobertura,rubros_macro,productos_estrella,exclusiones,monto_min,monto_max")
+
+
+@lru_cache(maxsize=1)
+def catalogo_faro():
+    # Únicamente el catálogo estático de faro-web. Sin credenciales ni datos de clientes.
+    url = ("https://raw.githubusercontent.com/mgarcia1306/faro-web/"
+           "209990fa2d0fe90eafa2a8bf59cbe114c97743b4/data/rubros_faro.json")
+    with urlopen(url,timeout=15) as response:
+        datos = response.read(100000)
+    if hashlib.sha256(datos).hexdigest() != "ef86a7be6d7b2c352148653e6c7011c55d215df2f8fcf36da8a5529dbea138c1":
+        raise ValueError("Catálogo de FARO sin verificar")
+    return {normalizar(nombre):set([c[:6] for c in r["categorias_onu"]]+r["productos_onu"])
+            for grupo in json.loads(datos)["grupos"] for r in grupo["rubros"]
+            for nombre in (r["id"],r["nombre"])}
+
+
+def aplicar_catalogo(perfil):
+    if perfil and perfil.get("rubros"):
+        catalogo = catalogo_faro()
+        perfil["categorias"] = set().union(*(catalogo.get(normalizar(r),set()) for r in perfil["rubros"]))
+        perfil["categorias"].update(perfil["codigos_rubro"])
+    return perfil
 
 
 def perfil_comercial(fila, ahora):
@@ -60,7 +85,8 @@ def perfil_comercial(fila, ahora):
         return None
     return dict(id=fila["rut_empresa"],activo=True,plan=plan,regiones=regiones,
                 unspsc=codigos,terminos=terminos,rubros=[v for v in rubros if v not in codigos],
-                codigos_producto=[v for v in productos if v in codigos],excluir=fila.get("exclusiones") or [],
+                codigos_producto=[v for v in productos if v in codigos],
+                codigos_rubro=[v for v in rubros if v in codigos],excluir=fila.get("exclusiones") or [],
                 monto_min=fila.get("monto_min"),monto_max=fila.get("monto_max"),vence=vence)
 
 
@@ -95,5 +121,5 @@ def cargar_perfiles(consultar=pagina_clientes, ahora=None):
         for fila in pagina:
             perfil = perfil_comercial(fila,ahora)
             if perfil:
-                perfiles.append(perfil)
+                perfiles.append(aplicar_catalogo(perfil))
         params["rut_empresa"] = "gt."+pagina[-1]["rut_empresa"]

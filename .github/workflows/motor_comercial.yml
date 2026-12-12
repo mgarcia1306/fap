@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   piloto:
-    if: github.event_name == 'workflow_dispatch' || (github.run_attempt == 1 && github.event.head_commit.message == 'FARO priorizar perfiles y consultar solo el piloto')
+    if: github.event_name == 'workflow_dispatch' || (github.run_attempt == 1 && github.event.head_commit.message == 'FARO validar rubros ONU y entregar el informe del piloto')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -50,7 +50,7 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           FARO_PILOT_EMAIL: ${{ secrets.FARO_PILOT_EMAIL }}
-          SOLO_EVALUAR: ${{ github.event_name == 'push' && '1' || '0' }}
+          SOLO_ENTREGAR: ${{ github.event_name == 'push' && '1' || '0' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}

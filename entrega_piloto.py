@@ -7,10 +7,10 @@ import ssl
 from datetime import datetime, timezone
 from email.utils import make_msgid
 
-from matching_alertas import evaluar
+from matching_alertas import evaluar, productos_coincidentes
 from monitor_supabase import Store, parse_dt
 from motor_alertas import candidatos, run
-from perfiles_alertas import COLUMNAS, URL_RADAR, pagina_clientes, perfil_comercial
+from perfiles_alertas import aplicar_catalogo, COLUMNAS, URL_RADAR, pagina_clientes, perfil_comercial
 from reporte_alertas import preparar_correo
 
 DESTINO_SHA256 = "a746f66b525d9f5180b2760834811a83ca17a11d7fc7a5c994b2e76decbbc78f"
@@ -34,7 +34,7 @@ def perfil_piloto():
     perfil = perfil_comercial(filas[0], datetime.now(timezone.utc))
     if not perfil or perfil["plan"] != "prueba" or set(perfil["regiones"]) != {5,13}:
         raise ValueError("Perfil de prueba no elegible")
-    return perfil, filas[0]["contacto"]
+    return aplicar_catalogo(perfil), filas[0]["contacto"]
 
 
 def entregar(db, perfil, contacto, smtp):
@@ -54,7 +54,7 @@ def entregar(db, perfil, contacto, smtp):
             estado_entrega="eq.pendiente"), data=dict(estado_entrega="preparada",mensaje_id=lote),
             prefer="return=representation")
         if reserva:
-            filas.append(f)
+            filas.append(dict(f,coincidentes=productos_coincidentes(perfil,f)))
     if not filas:
         return "sin oportunidades nuevas"
     def actualizar(anterior, estado):
@@ -81,11 +81,34 @@ def entregar(db, perfil, contacto, smtp):
     return "aceptada " + lote
 
 
+def confirmar_recepcion(mensaje_id):
+    """Sólo busca el identificador recién enviado en la bandeja del piloto."""
+    import imaplib
+    import time
+    if destinatario() != ORIGEN or not mensaje_id.startswith("<") or not mensaje_id.endswith("@gmail.com>"):
+        raise ValueError("Envío fuera del piloto")
+    try:
+        with imaplib.IMAP4_SSL("imap.gmail.com",993,ssl_context=ssl.create_default_context(),timeout=15) as imap:
+            imap.login(ORIGEN,os.environ["SMTP_PASSWORD"])
+            for espera in (3,8,15):
+                time.sleep(espera)
+                if imap.select("INBOX",readonly=True)[0] != "OK":
+                    break
+                estado,ids = imap.uid("SEARCH",None,"HEADER","Message-ID",'"'+mensaje_id+'"')
+                if estado=="OK" and ids and ids[0]:
+                    return "confirmada"
+    except (OSError,imaplib.IMAP4.error):
+        pass
+    return "sin confirmar"
+
+
 if __name__ == "__main__":
     if os.environ["SUPABASE_URL"].rstrip("/") != URL_RADAR or os.environ["SMTP_USER"] != ORIGEN:
         raise SystemExit("Configuración de piloto incorrecta")
     perfil, contacto = perfil_piloto()
     db = Store()
+    if os.getenv("SOLO_EVALUAR") == "1" and os.getenv("SOLO_ENTREGAR") == "1":
+        raise SystemExit("Modos incompatibles")
     if os.getenv("SOLO_ENTREGAR") != "1":
         resumen = run(db, perfiles=[perfil], ejecutar=True, inmediato=True, ticket=os.environ["CHILECOMPRA_TICKET"])
         print(json.dumps(resumen), flush=True)
@@ -95,4 +118,7 @@ if __name__ == "__main__":
             raise SystemExit(0)
     with smtplib.SMTP_SSL("smtp.gmail.com",465,context=ssl.create_default_context(),timeout=30) as smtp:
         smtp.login(ORIGEN,os.environ["SMTP_PASSWORD"])
-        print(entregar(db,perfil,contacto,smtp))
+        resultado = entregar(db,perfil,contacto,smtp)
+        print(resultado,flush=True)
+    if resultado.startswith("aceptada "):
+        print("Recepción INBOX", confirmar_recepcion(resultado.split(" ",1)[1]))

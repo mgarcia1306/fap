@@ -24,16 +24,23 @@ def preparar_correo(cliente, filas, plantilla=None):
         if not valor:
             return None
         fecha = datetime.fromisoformat(str(valor).replace("Z", "+00:00"))
-        return fecha.astimezone(zona).replace(tzinfo=None) if fecha.tzinfo else fecha
+        # Las fechas de publicación y cierre v2 son horas de pared de Chile
+        # almacenadas en radar como UTC. Evitar descontar el desfase por segunda vez.
+        return fecha.replace(tzinfo=None)
 
     def mostrar(valor):
         return escape(str(valor)) if valor is not None and valor != "" else "No disponible"
 
-    hoja.append(["Código","Título","Región","Cierre","Llamado","URL","Organismo","Monto disponible","Moneda","Publicación (Chile)","Proveedores participantes"])
+    hoja.append(["Código","Título","Región","Cierre","Llamado","URL","Organismo","Monto disponible","Moneda","Publicación (Chile)","Proveedores participantes","Productos de tu perfil"])
     for fila in filas:
+        lineas = fila.get("coincidentes") or []
+        productos = " · ".join(str(p.get("descripcion") or p.get("nombre") or
+                            p.get("nombre_producto") or p.get("codigo_producto"))[:240] for p in lineas)
+        resumen = (f'Coincidencia en {len(lineas)} de {len(fila["productos_solicitados"])} líneas. '
+                   f'{mostrar(productos)}<br>Revisa en la ficha las condiciones para cotizar.<br>') if lineas else ""
         hoja.append([fila["codigo"],fila["titulo"],fila["region_codigo"],fecha_local(fila["fecha_cierre"]),
                      int(fila["convocatoria"]),"Abrir ficha",fila.get("organismo"),fila.get("monto"),
-                     fila.get("moneda"),fecha_local(fila.get("fecha_publicacion")),fila.get("proveedores_participantes")])
+                     fila.get("moneda"),fecha_local(fila.get("fecha_publicacion")),fila.get("proveedores_participantes"),productos[:32000]])
         for celda in hoja[hoja.max_row]:
             if isinstance(celda.value,str):
                 celda.data_type = "s"
@@ -51,10 +58,11 @@ def preparar_correo(cliente, filas, plantilla=None):
             f'{mostrar(fila.get("moneda"))}<br>Cierre en Chile: {mostrar(cierre)}<br>'
             f'Convocatoria: {mostrar(fila["convocatoria"])} · Participantes: '
             f'{mostrar(fila.get("proveedores_participantes"))}<br>'
+            f'{resumen}'
             f'<a href="{escape(link.hyperlink.target, quote=True)}">Abrir ficha en Mercado Público</a></p>'
         )
         hoja.row_dimensions[hoja.max_row].height = 30
-    for columna, ancho in zip("ABCDEFGHIJK",(23,45,12,30,12,18,36,22,13,24,22)):
+    for columna, ancho in zip("ABCDEFGHIJKL",(23,45,12,30,12,18,36,22,13,24,22,48)):
         hoja.column_dimensions[columna].width = ancho
     tabla = Table(displayName="TablaCompraAgil",ref=hoja.dimensions)
     tabla.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2",showRowStripes=True)
@@ -88,7 +96,7 @@ def preparar_correo(cliente, filas, plantilla=None):
 def preparar_pendientes(db, perfiles, destino, ahora, plantilla=None,region=None):
     """Revalida vigencia, llamado y matching al preparar un borrador local."""
     import hashlib
-    from matching_alertas import evaluar
+    from matching_alertas import evaluar, productos_coincidentes
     from motor_alertas import candidatos
     candidatas = {f["id"]:f for f in candidatos(db, region, perfiles)}
     Path(destino).mkdir(exist_ok=True,parents=True,mode=0o700)
@@ -103,7 +111,7 @@ def preparar_pendientes(db, perfiles, destino, ahora, plantilla=None,region=None
             for alerta in pagina:
                 f = candidatas.get(alerta["oportunidad_id"])
                 if f and f["convocatoria"]==str(alerta["convocatoria"]) and evaluar(perfil,f,f):
-                    filas.append(f)
+                    filas.append(dict(f,coincidentes=productos_coincidentes(perfil,f)))
             if len(pagina)<200:
                 break
             offset+=len(pagina)
