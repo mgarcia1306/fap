@@ -1,5 +1,15 @@
 # Bestia 2 · Compra Ágil
 
+## Operación del piloto desde el 12 de diciembre de 2026
+
+El formulario de Firebase llama a las funciones de alta y activación en FARO. Resend está restringido al piloto. Los correos comerciales salen por Gmail SMTP. La prueba mantiene el bloqueo de alta y envío a terceros hasta autorización expresa. El cliente ficticio se registró y activó el 9 de diciembre. Se confirmó la recepción del informe del 12 de diciembre en INBOX por Message-ID en modo de lectura.
+
+El flujo manual `motor_comercial.yml` funciona sin disparadores por publicación. Con `entrega_piloto` se admite evaluar sin enviar, entregar desde caché sin consumir consultas o ejecutar el ciclo completo en el buzón autorizado. Si el resultado de SMTP es incierto, revisar la reserva antes de actuar. Una entrega aceptada no se reintenta por falta de confirmación en INBOX.
+
+Sin `entrega_piloto`, la opción `enriquecer` permite evaluar perfiles activos y encolar sin transporte de correo. Para la revisión privada de la prueba gratuita, ejecutar localmente `python motor_alertas.py --borradores <directorio_privado>` con las dos credenciales independientes. Se preparan borradores de alertas pendientes desde las 09:00 de Chile, sin destinatario. Los archivos temporales del runner se descartan. Los datos de clientes no se incluyen en artefactos públicos.
+
+El orden de consulta privilegia productos, rubros y señales parciales, alternando regiones a igualdad de prioridad. El presupuesto compartido es de cinco consultas por 15 minutos. Se comprueban vigencia, exclusiones, monto y cobertura antes de reservar. Las compras sin señal en el título o sin cupo quedan pendientes. Las categorías del catálogo de faro-web están fijadas por commit y SHA-256. Para un rubro reconocido y un producto textual se exige coincidencia de ambos en una misma línea. Los informes identifican la línea pertinente y advierten cuando existen otros productos.
+
 ## Fuente operativa de perfiles
 
 Bestia 2 lee exclusivamente `public.clientes` del proyecto **FARO**
@@ -31,7 +41,7 @@ Con cero perfiles elegibles la ejecución termina antes de leer candidatas.
 Para enriquecer usar --enriquecer y CHILECOMPRA_TICKET. Para registrar coincidencias
 usar --encolar. El flujo manual incluye ambas acciones sólo al marcar enriquecer.
 
-## Verificación del registro (30 de noviembre de 2026)
+## Antecedentes del registro (30 de noviembre de 2026)
 
 La migración aplicada 20261127021935 en FARO agregó los campos de consentimiento,
 cobertura y flexibilidad, activó RLS y retiró los permisos públicos de clientes.

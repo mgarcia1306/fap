@@ -23,14 +23,7 @@ Los roles anónimos y autenticados no tienen acceso a la función.
 
 ## Ejecución y límites
 
-Workflow nuevo: `.github/workflows/actualidad.yml`, con cron en los minutos
-7, 22, 37 y 52 de cada hora. El código respeta el horario operativo de Chile
-para ejecuciones programadas. Las ejecuciones manuales no tienen ese filtro.
-
-GitHub Actions no garantiza puntualidad del cron: si hay una omisión mayor
-a 90 minutos, el recuperador histórico debe cubrir el vacío más tarde.
-El monitor de actualidad no sustituye el histórico ni implica cobertura total
-de publicaciones de un día. Se requiere una futura verificación de cobertura.
+El flujo `.github/workflows/actualidad.yml` se activa mediante Cloudflare y `workflow_dispatch` cada 15 minutos aproximadamente. Está habilitado desde el 12 de diciembre tras un ciclo controlado. El límite operativo de 425.000.000 bytes detiene la ingesta sin avanzar el cursor. La ventana de 90 minutos no cubre interrupciones más largas. El proceso histórico sigue separado y manual.
 
 ## Testeo
 

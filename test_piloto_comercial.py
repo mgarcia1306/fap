@@ -204,3 +204,15 @@ class PrioridadComercial(unittest.TestCase):
         self.assertFalse(evaluar(p,f,detalle))
         detalle["productos_solicitados"].append({"descripcion":"CAJA DE GUANTES LATEX","codigo_producto":"42132201"})
         self.assertTrue(evaluar(p,f,detalle))
+
+    def test_buzon_solo_lectura_y_mensaje_exacto(self):
+        from entrega_piloto import confirmar_recepcion
+        with patch.dict("os.environ",{"FARO_PILOT_EMAIL":"faro.radar@gmail.com","SMTP_PASSWORD":"prueba"}), \
+             patch("time.sleep"), patch("imaplib.IMAP4_SSL") as imap:
+            sesion=imap.return_value.__enter__.return_value
+            sesion.select.return_value=("OK",[])
+            sesion.uid.return_value=("OK",[b"10"])
+            self.assertEqual(confirmar_recepcion("<prueba@gmail.com>"),"confirmada")
+            sesion.select.assert_called_once_with("INBOX",readonly=True)
+            sesion.uid.assert_called_once_with("SEARCH",None,"HEADER","Message-ID",'"<prueba@gmail.com>"')
+            sesion.fetch.assert_not_called()

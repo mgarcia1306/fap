@@ -119,6 +119,6 @@ if __name__ == "__main__":
     with smtplib.SMTP_SSL("smtp.gmail.com",465,context=ssl.create_default_context(),timeout=30) as smtp:
         smtp.login(ORIGEN,os.environ["SMTP_PASSWORD"])
         resultado = entregar(db,perfil,contacto,smtp)
-        print(resultado,flush=True)
+        print(resultado.split(" ",1)[0] if resultado.startswith("aceptada ") else resultado,flush=True)
     if resultado.startswith("aceptada "):
         print("Recepción INBOX", confirmar_recepcion(resultado.split(" ",1)[1]))

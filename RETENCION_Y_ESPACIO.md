@@ -1,6 +1,20 @@
 # Retención y almacenamiento del radar
 
-Aplica a `radar_faro`. La ingesta y la clasificación comercial usan las RPC y las vistas de `supabase/sql/`. La simulación de retención es de lectura. La primera eliminación requiere aprobación de Mónica sobre códigos concretos.
+## Operación vigente desde el 12 de diciembre de 2026
+
+En `radar_faro`, `oportunidades.datos_originales` conserva el JSON completo vigente. Cada evento `historial_v1` registra el SHA-256 canónico de la versión íntegra, estados, marcas temporales, convocatoria, plazos y montos. Los eventos compactos permiten verificar versiones conocidas. Para recuperar un JSON anterior al corte se necesita el respaldo privado. Los nuevos eventos no contienen el documento íntegro anterior.
+
+El respaldo de la migración está en el bucket privado `faro-respaldo-historial`, carpeta `antes-compactacion-20261211`. Los 163 bloques JSONL comprimidos se releyeron y comprobaron contra el original. `manifiesto.json` identifica las partes, los recuentos y sus SHA-256. El exportador temporal se retiró. La migración puntual ya se ejecutó. Los scripts de corte contienen comprobaciones específicas de esa instantánea y no son tareas periódicas.
+
+La base pasó de 466.447.507 a 290.049.171 bytes al reconstruir 162.276 eventos. El corte conservó secuencia, claves e identidad de tabla. El monitor comprueba el margen antes de consultar. Tres disparadores bloquean escrituras de ingesta, eventos y cola desde 425.000.000 bytes. Si se detiene por almacenamiento, comprobar tamaño y cursor antes de intervenir. Evitar reescrituras sin margen. Un DELETE permite reutilizar páginas y no garantiza una reducción física.
+
+### Retención vigente
+
+Cada diez minutos, `faro_interno.retencion()` retira como máximo 100 fichas conforme a la política de descarte mínimo. Pausa si hay cola o el cursor de actualidad tiene más de 90 minutos. `faro_interno.consumir_cola()` procesa hasta diez recuperaciones cada cinco minutos. El único caso legado de Neon cuenta con copia local validada contra su manifiesto. El consumo ordinario funciona sin acceso a Neon.
+
+El plazo de 14 días se cuenta desde el último cambio o detección real, incluidos los eventos. Se admiten canceladas, desiertas de segundo llamado definitivamente cerrado y seleccionadas tras el cierre sin exigir OC. Se conservan publicadas, cerradas pendientes, inciertas, primeras desiertas y fichas con alertas, reservas o detalles. La RPC vuelve a comprobar dependencias, cierre, huella y estado bajo cerrojo. Cada descarte deja un control mínimo para recuperar el ID si reaparece la compra. No implica archivo íntegro en Neon.
+
+Para operar, consultar `faro_interno.ultima_retencion`, `cron.job_run_details`, `public.sincronizaciones` y `pg_database_size(current_database())` con un rol de administración. Los valores de `bytes_logicos` estiman filas retiradas.
 
 ## Escrituras e historial
 
@@ -10,7 +24,7 @@ La RPC conserva la firma `(jsonb,text) → bigint`. Serializa las llamadas para 
 
 El estado anterior corresponde al evento precedente en el orden `(fecha_cambio_fuente,id)`. La primera observación carece de estado anterior conocido. Un evento tardío conserva su lugar y corrige el enlace de su sucesor inmediato. No se infiere cronología adicional entre empates ni se reescribe en bloque el historial legado. Para reconstruir retrospectivamente el estado observado se puede usar `lag(estado_nuevo) over (partition by oportunidad_id order by fecha_cambio_fuente,id)`; este orden también resuelve empates por observación.
 
-Bestia 2 conserva las versiones de caché, el límite de detalle y la clave única por cliente, oportunidad y llamado. La OC del detalle v2 se lee de `orden_compra.id_orden_compra`. El lector admite el formato plano antiguo para compatibilidad; la vista comercial exige el dato anidado para marcar `oc_informada`. La presencia del ID acredita una OC informada; para retención hay que verificar asimismo su resolución efectiva.
+Bestia 2 conserva las versiones de caché, el límite de detalle y la clave única por cliente, oportunidad y llamado. La OC del detalle v2 se lee de `orden_compra.id_orden_compra`. El lector admite el formato plano antiguo para compatibilidad; la vista comercial exige el dato anidado para marcar `oc_informada`. La presencia del ID acredita una OC informada; la política de descarte mínimo vigente figura arriba.
 
 ## Simulación
 
@@ -34,16 +48,10 @@ El 10 de diciembre de 2026 Mónica aceptó como incompleta la cobertura del 30 d
 
 Para el piloto `2724-1074-COT26`, Mónica autorizó el 10 de diciembre aceptar también las brechas adicionales documentadas, exclusivamente para ese código y con verificación oficial individual y todas las demás protecciones. El 9 de diciembre la última ventana completa llegó a las 09:38:05 y la siguiente empezó a las 12:08:02 (Chile). Los 15 intentos intermedios no confirmaron una ventana completa. Ejecuciones que delimitan el intervalo: [anterior](https://github.com/mgarcia1306/fap/actions/runs/48303584370) y [siguiente](https://github.com/mgarcia1306/fap/actions/runs/48351472277). El monitor de actualidad fue deshabilitado manualmente el 10 de diciembre. La excepción no autoriza aplicar este criterio a otros códigos.
 
-## Primera eliminación y operación periódica
+## Procedimiento histórico del piloto Neon, sustituido por la política vigente
 
 1. Obtener los códigos con `decision='verificar_en_origen'`. Verificar en la ficha y el historial oficiales estado, último acto, llamados y plazos. Un seleccionado exige una OC identificada y una resolución efectiva. Una desierta de segundo llamado exige cierre definitivo. Una discrepancia, un proceso asociado pendiente o una ventana de cobertura incierta impide borrar. Si se usa la API autenticada, compartir el presupuesto del piloto de cinco consultas de detalle por 15 minutos con Bestia 2.
 2. Construir fuera de la base un respaldo recuperable que incluya las filas completas, historial, dependencias y un manifiesto de IDs y SHA-256. Restaurar en una base aislada y comparar cada huella, los recuentos y las claves. Conservar los indicadores por fuente, código y llamado, incluyendo organismo, región, monto, moneda, cierre, estado, ofertas y OC. Registrar las verificaciones y el lote autorizado.
 3. Antes de escribir, releer la fuente oficial, las claves foráneas y los lectores. En una transacción corta tomar el mismo cerrojo de código de la RPC y el bloqueo de fila, repetir la simulación y cotejar el manifiesto, la identidad y las dependencias. Cualquier variación excluye ese código. Mantener los registros de alertas y sus identidades para ambos llamados. Un reintento del lote debe reconocer los códigos ya procesados y conservar sus indicadores.
 4. Tras aprobación y validación del primer lote, se puede habilitar una tarea independiente de la vigilancia diaria. Separar preparación, verificación de origen, archivado comprobado y ejecución por lote con lista exacta. Registrar filas y bytes antes y después, detener el lote ante errores, una reapertura, demora de ingesta o falta de respaldo verificable. La automatización de borrado requiere aprobación propia para pasar de simulación a ejecución periódica.
 5. Monitorear `pg_database_size(current_database())`, `pg_total_relation_size` de ambas tablas, `pg_stat_user_tables` y el cursor de actualidad. Autovacuum permite reutilizar páginas. Antes de una reescritura física se necesita capacidad temporal real, estimación de tabla/TOAST/índices, bloqueos y ventana de mantenimiento. El margen de cuota de la base no mide el disco temporal del servicio.
-
-## Compatibilidad del JSON histórico
-
-Una muestra de 6.513 eventos incluyó 2.642 primeras observaciones y 3.871 versiones posteriores. Al conservar una base completa por compra y solo las claves superiores cambiadas en las demás, el contenido medido pasó de 8.201.382 a 5.063.715 bytes teóricos (38,26 %). La estimación omite identificadores de base, claves eliminadas, puntos de control, reconstrucción, índices y TOAST. No representa espacio recuperado. El catálogo y el repositorio se revisaron, y las estadísticas de producción registraron escrituras PostgREST de `service_role` directamente sobre `cambios_oportunidad.datos_cambio`. La representación instalada sigue siendo un JSONB completo. Antes de migrar a diferencias se necesita un contrato de lectura/escritura compatible y una restauración íntegra ante eventos tardíos, empates y cambios de claves.
-
-Referencia técnica de mantenimiento de PostgreSQL 17. https://www.postgresql.org/docs/17/routine-vacuuming.html

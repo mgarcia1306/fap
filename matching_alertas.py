@@ -24,6 +24,16 @@ def coincide(termino, texto):
     return bool(tokens) and tokens <= texto
 
 
+def excluido(perfil, valores):
+    for valor in valores:
+        texto = normalizar(valor)
+        for x in perfil.get("excluir",[]):
+            clave = normalizar(x).strip()
+            if clave and (clave in texto or coincide(x,palabras(texto))):
+                return True
+    return False
+
+
 def prioridad(perfil, fila):
     """-1 excluida, 0 sin señal suficiente, 1–4 prioridad de consulta."""
     from decimal import Decimal
@@ -32,7 +42,7 @@ def prioridad(perfil, fila):
     if perfil.get("regiones") and fila.get("region_codigo") not in perfil["regiones"]:
         return -1
     titulo = palabras(fila.get("titulo"))
-    if any(coincide(x,titulo) for x in perfil.get("excluir",[])):
+    if excluido(perfil,[fila.get("titulo")]):
         return -1
     if perfil.get("monto_min") or perfil.get("monto_max") is not None:
         if fila.get("monto") is None or fila.get("moneda") != "CLP":
@@ -58,11 +68,11 @@ def evaluar(perfil, oportunidad, detalle):
     if prioridad(perfil,oportunidad) < 0:
         return False
     productos = detalle.get("productos_solicitados") or []
-    lineas = [palabras(" ".join(str(p.get(k) or "") for k in
-              ("nombre_producto","nombre","descripcion","especificaciones"))) for p in productos]
-    if any(coincide(x,linea) for x in perfil.get("excluir",[])
-           for linea in [palabras(detalle.get("descripcion")),*lineas]):
+    textos = [" ".join(str(p.get(k) or "") for k in
+              ("nombre_producto","nombre","descripcion","especificaciones")) for p in productos]
+    if excluido(perfil,[detalle.get("descripcion"),*textos]):
         return False
+    lineas = [palabras(t) for t in textos]
     # Cuando hay productos concretos, el rubro ordena la búsqueda sin ampliar el envío.
     filtros = perfil.get("codigos_producto",[])
     if not filtros and not perfil.get("terminos"):
