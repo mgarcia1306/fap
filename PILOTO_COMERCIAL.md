@@ -2,9 +2,9 @@
 
 ## Operación del piloto desde el 12 de diciembre de 2026
 
-El formulario de Firebase llama a las funciones de alta y activación en FARO. Resend está restringido al piloto. Los correos comerciales salen por Gmail SMTP. La prueba mantiene el bloqueo de alta y envío a terceros hasta autorización expresa. El cliente ficticio se registró y activó el 9 de diciembre. Se confirmó la recepción del informe del 12 de diciembre en INBOX por Message-ID en modo de lectura.
+El formulario de Firebase llama a las funciones de alta y activación en FARO. El alta, el reenvío y los informes usan Gmail SMTP con TLS implícito en el puerto 465. Resend se conserva como respaldo manual del correo de activación original. Una pérdida de confirmación no conmuta de proveedor. La prueba mantiene el bloqueo de alta y envío a terceros hasta autorización expresa. El cliente ficticio se registró y activó el 9 de diciembre. Se confirmó la recepción del informe del 12 de diciembre en INBOX por Message-ID en modo de lectura.
 
-El flujo manual `motor_comercial.yml` funciona sin disparadores por publicación. Con `entrega_piloto` se admite evaluar sin enviar, entregar desde caché sin consumir consultas o ejecutar el ciclo completo en el buzón autorizado. Si el resultado de SMTP es incierto, revisar la reserva antes de actuar. Una entrega aceptada no se reintenta por falta de confirmación en INBOX.
+El flujo manual `motor_comercial.yml` funciona sin disparadores por publicación. Con `entrega_piloto` se admite evaluar sin enviar, entregar desde caché sin consumir consultas o ejecutar el ciclo completo para los perfiles autorizados y activos. Si el resultado de SMTP es incierto, revisar la reserva antes de actuar. Una entrega aceptada no se reintenta por falta de confirmación en INBOX.
 
 Sin `entrega_piloto`, la opción `enriquecer` permite evaluar perfiles activos y encolar sin transporte de correo. Para la revisión privada de la prueba gratuita, ejecutar localmente `python motor_alertas.py --borradores <directorio_privado>` con las dos credenciales independientes. Se preparan borradores de alertas pendientes desde las 09:00 de Chile, sin destinatario. Los archivos temporales del runner se descartan. Los datos de clientes no se incluyen en artefactos públicos.
 
@@ -63,7 +63,7 @@ enlaces y alineación proceden del reporte de Compra Ágil del repositorio origi
 ## Controles y decisiones del piloto
 
 La vista une candidatas elegibles y caché válida. La lectura avanza por ID en
-páginas de 200. La prioridad léxica original de ferretería decide el orden de
+páginas de 200. La prioridad por productos y rubros del conjunto de perfiles decide el orden de
 enriquecimiento. La RPC de reserva serializa por bloqueo transaccional las solicitudes de Bestia 2
 y concede hasta cinco en una ventana móvil de 15 minutos entre procesos.
 Los intentos fallidos consumen cupo. Bestia 1 conserva su presupuesto y sus cursores.
@@ -110,6 +110,14 @@ Las 58 pruebas locales incluyen lectura paginada, separación de credenciales, v
 consentimiento y salida con cero perfiles. La validación SQL en FARO fue de solo lectura.
 Queda pendiente verificar la credencial de clientes desde el runner operativo.
 
-## Destinatario del piloto
+## Entrega a dos perfiles
 
-El único destinatario permitido para la entrega extraordinaria es `faro.radar@gmail.com`. En Actions, `FARO_PILOT_EMAIL` y `SMTP_USER` deben identificar ese buzón exacto. El transporte comercial es Gmail SMTP. El alta y la activación se realizan antes mediante el formulario y Resend.
+Las dos huellas SHA-256 autorizadas en entrega_piloto.py coinciden con las de faro-web. Se descartan alias y terceros. FARO_PILOT_EMAIL y SMTP_USER mantienen el buzón original de FARO. La segunda dirección procede de public.clientes del proyecto FARO y se valida por su huella antes de consultar el perfil completo. La activación, el consentimiento, la prueba vigente y la cobertura son individuales. La ausencia de una segunda alta no bloquea el primer perfil.
+
+En Actions elegir **Piloto comercial manual**, marcar entrega_piloto y seleccionar el modo.
+
+- **evaluar** consulta una sola vez la unión de las regiones y reserva hasta cinco detalles en total por cada 15 minutos. Persiste la caché y muestra recuentos, sin enviar.
+- **entregar** usa únicamente la caché vigente compartida. Cada cliente recibe un mensaje independiente y un Excel con sus coincidencias.
+- **completo** combina ambas operaciones en ese orden.
+
+La clave única combina cliente, oportunidad y llamado. Solo se reservan alertas pendientes. Se revalida cada destinatario antes de transmitir y se cambia la reserva a incierta antes de DATA. Ante interrupciones, verificar el estado de ese cliente antes de cualquier intervención manual. La aceptación de Gmail queda registrada por separado de la recepción. La comprobación IMAP se limita al mensaje enviado al propio buzón de FARO. El segundo buzón confirma su recepción de manera independiente.

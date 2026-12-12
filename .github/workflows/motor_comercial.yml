@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       entrega_piloto:
-        description: "Envío extraordinario restringido al cliente ficticio activado"
+        description: "Procesar exclusivamente los dos perfiles ficticios activados"
         type: boolean
         default: false
       modo_piloto:
@@ -44,7 +44,7 @@ jobs:
           if [[ "$ENRIQUECER" == "true" ]]; then args+=(--enriquecer --encolar); fi
           python motor_alertas.py --borradores "$RUNNER_TEMP/correos" "${args[@]}"
 
-      - name: Piloto de destinatario único
+      - name: Piloto con caché compartida y entregas individuales
         if: ${{ inputs.entrega_piloto }}
         env:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co

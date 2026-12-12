@@ -1,4 +1,4 @@
-"""Envío extraordinario de un solo perfil de prueba, invocado manualmente."""
+"""Envíos independientes para los dos buzones de prueba, con una evaluación común."""
 import hashlib
 import json
 import os
@@ -14,35 +14,78 @@ from perfiles_alertas import aplicar_catalogo, COLUMNAS, URL_RADAR, pagina_clien
 from reporte_alertas import preparar_correo
 
 DESTINO_SHA256 = "a746f66b525d9f5180b2760834811a83ca17a11d7fc7a5c994b2e76decbbc78f"
+SEGUNDO_SHA256 = "017035a8332236a45482f99ba9d7fd3dbce705ad4cd6e313677a40dd6a3720ec"
+PERMITIDOS = (DESTINO_SHA256, SEGUNDO_SHA256)
 ORIGEN = "faro.radar@gmail.com"
 EMPRESA = "FARO TEST — Servicios Ambientales"
 
 
-def destinatario():
-    correo = os.environ["FARO_PILOT_EMAIL"]
-    if hashlib.sha256(correo.encode()).hexdigest() != DESTINO_SHA256:
+def huella_destino(correo):
+    return hashlib.sha256(correo.encode()).hexdigest() if isinstance(correo,str) else None
+
+
+def destinatario(correo=None):
+    if correo is None:
+        correo = os.environ["FARO_PILOT_EMAIL"]
+    if huella_destino(correo) not in PERMITIDOS:
         raise ValueError("Destinatario fuera del piloto")
     return correo
 
 
-def perfil_piloto():
-    destino = destinatario()
+def perfil_piloto(correo=None):
+    destino = destinatario(correo)
     filas = pagina_clientes(dict(select=COLUMNAS+",contacto,correo,nombre_empresa",
                                  correo="eq."+destino, limit=2))
-    if len(filas) != 1 or filas[0]["nombre_empresa"] != EMPRESA or filas[0]["correo"] != destino:
-        raise ValueError("Perfil de prueba ausente o ambiguo")
+    if not filas:
+        return None
+    if len(filas) != 1 or filas[0]["correo"] != destino:
+        raise ValueError("Perfil de prueba ambiguo")
     perfil = perfil_comercial(filas[0], datetime.now(timezone.utc))
-    if not perfil or perfil["plan"] != "prueba" or set(perfil["regiones"]) != {5,13}:
-        raise ValueError("Perfil de prueba no elegible")
+    if not perfil or perfil["plan"] != "prueba":
+        return None
+    if destino == ORIGEN and (filas[0]["nombre_empresa"] != EMPRESA or set(perfil["regiones"]) != {5,13}):
+        raise ValueError("Cambió el perfil original")
     return aplicar_catalogo(perfil), filas[0]["contacto"]
 
 
-def entregar(db, perfil, contacto, smtp):
-    destino = destinatario()
+def perfiles_piloto():
+    # El segundo correo nunca se publica en el código ni en el registro de Actions.
+    if destinatario() != ORIGEN:
+        raise ValueError("Configuración de piloto incorrecta")
+    destinos = {}
+    params = dict(select="correo", estado="ilike.activo", acepta_alertas="is.true",
+                  acepta_terminos="is.true", correo="like.*@gmail.com", order="rut_empresa.asc",
+                  limit=200, offset=0)
+    while True:
+        pagina = pagina_clientes(params.copy())
+        for fila in pagina:
+            huella = huella_destino(fila.get("correo"))
+            if huella in PERMITIDOS:
+                if huella in destinos:
+                    raise ValueError("Destinatario ambiguo")
+                destinos[huella] = fila["correo"]
+        if len(pagina) < params["limit"]:
+            break
+        params["offset"] += len(pagina)
+    pilotos = []
+    for huella in PERMITIDOS:
+        if huella in destinos:
+            destino = destinos[huella]
+            datos = perfil_piloto(destino)
+            if datos:
+                pilotos.append((*datos,destino))
+    if len({p["id"] for p,_,_ in pilotos}) != len(pilotos):
+        raise ValueError("Cliente duplicado")
+    return pilotos
+
+
+def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None):
+    destino = destinatario(correo)
     ahora = datetime.now(timezone.utc)
     lote = make_msgid(domain="gmail.com")
     filas = []
-    for f in candidatos(db, perfiles=[perfil]):
+    disponibles = candidatos(db, perfiles=[perfil]) if compartidas is None else compartidas
+    for f in disponibles:
         if (str(f["convocatoria"]) not in ("1","2") or parse_dt(f["fecha_cierre"]) <= ahora
                 or not evaluar(perfil, f, f)):
             continue
@@ -64,8 +107,8 @@ def entregar(db, perfil, contacto, smtp):
             prefer="return=representation")
     mensaje = preparar_correo(contacto,filas)
     mensaje["From"], mensaje["To"], mensaje["Message-ID"] = ORIGEN, destino, lote
-    vigente, _ = perfil_piloto()
-    if vigente != perfil or any(parse_dt(f["fecha_cierre"]) <= datetime.now(timezone.utc) for f in filas):
+    vigente = perfil_piloto(destino)
+    if vigente != (perfil,contacto) or any(parse_dt(f["fecha_cierre"]) <= datetime.now(timezone.utc) for f in filas):
         actualizar("preparada","fallida")
         raise RuntimeError("Cambió la vigencia antes del envío")
     # La reserva incierta persiste aun si el proceso muere durante DATA.
@@ -102,23 +145,50 @@ def confirmar_recepcion(mensaje_id):
     return "sin confirmar"
 
 
-if __name__ == "__main__":
-    if os.environ["SUPABASE_URL"].rstrip("/") != URL_RADAR or os.environ["SMTP_USER"] != ORIGEN:
-        raise SystemExit("Configuración de piloto incorrecta")
-    perfil, contacto = perfil_piloto()
-    db = Store()
-    if os.getenv("SOLO_EVALUAR") == "1" and os.getenv("SOLO_ENTREGAR") == "1":
-        raise SystemExit("Modos incompatibles")
-    if os.getenv("SOLO_ENTREGAR") != "1":
-        resumen = run(db, perfiles=[perfil], ejecutar=True, inmediato=True, ticket=os.environ["CHILECOMPRA_TICKET"])
+def ciclo(db, pilotos, modo):
+    if modo not in ("evaluar","entregar","completo"):
+        raise ValueError("Modo desconocido")
+    perfiles = [perfil for perfil,_,_ in pilotos]
+    print("Perfiles elegibles",len(perfiles),flush=True)
+    if not perfiles:
+        return
+    if modo != "entregar":
+        # Una única pasada por la unión de regiones y un presupuesto compartido.
+        resumen = run(db, perfiles=perfiles, ejecutar=True, inmediato=True,
+                      ticket=os.environ["CHILECOMPRA_TICKET"])
         print(json.dumps(resumen), flush=True)
         if resumen["errores"]:
             raise SystemExit("Error consultando detalles")
-        if not resumen["coincidencias"] or os.getenv("SOLO_EVALUAR") == "1":
-            raise SystemExit(0)
-    with smtplib.SMTP_SSL("smtp.gmail.com",465,context=ssl.create_default_context(),timeout=30) as smtp:
-        smtp.login(ORIGEN,os.environ["SMTP_PASSWORD"])
-        resultado = entregar(db,perfil,contacto,smtp)
-        print(resultado.split(" ",1)[0] if resultado.startswith("aceptada ") else resultado,flush=True)
-    if resultado.startswith("aceptada "):
-        print("Recepción INBOX", confirmar_recepcion(resultado.split(" ",1)[1]))
+        if not resumen["coincidencias"] or modo == "evaluar":
+            return
+    compartidas = [f for f in candidatos(db,perfiles=perfiles) if f.get("productos_solicitados")]
+    errores = 0
+    for perfil,contacto,correo in pilotos:
+        destino = destinatario(correo)
+        numero = PERMITIDOS.index(huella_destino(destino))+1
+        if not any(evaluar(perfil,f,f) for f in compartidas):
+            print("Perfil",numero,"sin coincidencias")
+            continue
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com",465,context=ssl.create_default_context(),timeout=30) as smtp:
+                smtp.login(ORIGEN,os.environ["SMTP_PASSWORD"])
+                resultado = entregar(db,perfil,contacto,smtp,destino,compartidas)
+            print("Perfil",numero,"aceptada" if resultado.startswith("aceptada ") else resultado,flush=True)
+            if destino == ORIGEN and resultado.startswith("aceptada "):
+                print("Recepción INBOX",confirmar_recepcion(resultado.split(" ",1)[1]))
+        except Exception as exc:
+            # No imprimir respuestas SMTP con direcciones ni reenviar una entrega incierta.
+            print("Revisar reserva del perfil",numero,type(exc).__name__,flush=True)
+            errores += 1
+    if errores:
+        raise SystemExit("Hay entregas que requieren revisión")
+
+
+if __name__ == "__main__":
+    if os.environ["SUPABASE_URL"].rstrip("/") != URL_RADAR or os.environ["SMTP_USER"] != ORIGEN:
+        raise SystemExit("Configuración de piloto incorrecta")
+    evaluar_solo = os.getenv("SOLO_EVALUAR") == "1"
+    entregar_solo = os.getenv("SOLO_ENTREGAR") == "1"
+    if evaluar_solo and entregar_solo:
+        raise SystemExit("Modos incompatibles")
+    ciclo(Store(), perfiles_piloto(), "evaluar" if evaluar_solo else "entregar" if entregar_solo else "completo")

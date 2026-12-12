@@ -216,3 +216,82 @@ class PrioridadComercial(unittest.TestCase):
             sesion.select.assert_called_once_with("INBOX",readonly=True)
             sesion.uid.assert_called_once_with("SEARCH",None,"HEADER","Message-ID",'"<prueba@gmail.com>"')
             sesion.fetch.assert_not_called()
+
+class PilotoCompartido(unittest.TestCase):
+    def test_un_detalle_dos_reservas_aisladas_y_sin_reenvio(self):
+        import hashlib
+        from entrega_piloto import ciclo, ORIGEN, DESTINO_SHA256
+        db=FakeDB()
+        db.ids=[1]
+        previo=db.request
+        estados={}
+        def request(tabla,method="GET",params=None,data=None,prefer=None):
+            if tabla=="faro_alertas":
+                cliente=params["cliente_id"][3:]
+                if params["estado_entrega"]!="eq."+estados.get(cliente,"pendiente"):
+                    return []
+                estados[cliente]=data["estado_entrega"]
+                return [data]
+            return previo(tabla,method,params,data)
+        db.request=request
+        def detalle(ticket,codigo):
+            r=response(ticket,codigo)
+            r["payload"].update(estado={"codigo":"publicada"},convocatoria={"estado_convocatoria":"1"},
+                fechas={"fecha_cierre":"2030-12-01T12:00:00Z","fecha_ultimo_cambio":"2026-11-29T12:00:00Z"},
+                productos_solicitados=[{"nombre":"Cemento"},{"nombre":"Clavos"}])
+            return r
+        fetch=Mock(side_effect=detalle)
+        segundo="segundo@example.test"
+        lista=(DESTINO_SHA256,hashlib.sha256(segundo.encode()).hexdigest())
+        perfiles=[(dict(id="a",activo=True,plan="prueba",regiones=[14],rubros=["ferretería"],
+                   terminos=["cemento"]),"Contacto A",ORIGEN),
+                  (dict(id="b",activo=True,plan="prueba",regiones=[14],rubros=["ferretería"],
+                   terminos=["clavos"]),"Contacto B",segundo)]
+        def releer(destino):
+            return next((p,c) for p,c,d in perfiles if d==destino)
+        with patch("entrega_piloto.PERMITIDOS",lista),patch("entrega_piloto.perfil_piloto",side_effect=releer), \
+             patch("entrega_piloto.run",side_effect=lambda *a,**k:run(*a,fetch=fetch,ahora=AHORA,**k)) as evaluar, \
+             patch("entrega_piloto.confirmar_recepcion") as confirmar,patch("smtplib.SMTP_SSL") as smtp, \
+             patch.dict("os.environ",{"CHILECOMPRA_TICKET":"test","SMTP_PASSWORD":"test"}):
+            ciclo(db,perfiles,"completo")
+            ciclo(db,perfiles,"entregar")
+            evaluar.assert_called_once()
+            fetch.assert_called_once()
+            confirmar.assert_called_once()
+            mensajes=smtp.return_value.__enter__.return_value.send_message.call_args_list
+            self.assertEqual(len(mensajes),2)
+            self.assertEqual(len(db.saved),1)
+            self.assertEqual(estados,{"a":"aceptada","b":"aceptada"})
+            self.assertEqual(len(db.alertas),2)
+            for i,llamada in enumerate(mensajes):
+                msg=llamada.args[0]
+                self.assertEqual(msg["To"],perfiles[i][2])
+                self.assertEqual(llamada.kwargs["to_addrs"],[perfiles[i][2]])
+                self.assertNotIn(perfiles[1-i][1],msg.get_body(preferencelist=("html",)).get_content())
+                hoja=load_workbook(BytesIO(next(msg.iter_attachments()).get_payload(decode=True))).active
+                self.assertEqual(hoja["L2"].value,["Cemento","Clavos"][i])
+            self.assertNotEqual(mensajes[0].args[0]["Message-ID"],mensajes[1].args[0]["Message-ID"])
+
+    def test_solo_perfiles_autorizados_activos_y_sin_ambiguedad(self):
+        import hashlib
+        from entrega_piloto import perfiles_piloto, ORIGEN, DESTINO_SHA256, EMPRESA
+        segundo="segundo@example.test"
+        lista=(DESTINO_SHA256,hashlib.sha256(segundo.encode()).hexdigest())
+        def cliente(destino,rut,estado):
+            return ficha(rut_empresa=rut,correo=destino,contacto="prueba",nombre_empresa=EMPRESA,
+                        plan="gratuito",fecha_fin="2099-01-01T12:00:00Z",cobertura=[5,13],estado=estado)
+        perfiles=[cliente(ORIGEN,"uno","activo"),cliente(segundo,"dos","pendiente"),
+                  cliente("ajeno@example.test","otro","activo")]
+        def leer(params):
+            if params["select"]=="correo":
+                return [dict(correo=p["correo"]) for p in perfiles]
+            self.assertNotEqual(params["correo"],"eq.ajeno@example.test")
+            return [p for p in perfiles if params["correo"]=="eq."+p["correo"]]
+        with patch("entrega_piloto.PERMITIDOS",lista),patch("entrega_piloto.pagina_clientes",side_effect=leer), \
+                patch.dict("os.environ",{"FARO_PILOT_EMAIL":ORIGEN}):
+            self.assertEqual(len(perfiles_piloto()),1)
+            perfiles[1]["estado"]="activo"
+            self.assertEqual([p["id"] for p,_,_ in perfiles_piloto()],["uno","dos"])
+            perfiles.append(perfiles[1])
+            with self.assertRaises(ValueError):
+                perfiles_piloto()
