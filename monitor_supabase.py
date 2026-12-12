@@ -411,6 +411,8 @@ def main():
         return
     ticket = os.environ["CHILECOMPRA_TICKET"]
     db = Store()
+    if db.request("rpc/faro_margen_ingesta", "POST", data={}) is not True:
+        raise RuntimeError("FARO pausado por espacio. No se consultó la API ni se avanzó el cursor.")
     if args.modo == "actualidad":
         monitor_actualidad(db, ticket, now)
     else:

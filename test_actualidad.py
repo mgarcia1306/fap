@@ -25,6 +25,18 @@ class FakeDB:
         self.cursors.append((dt,count,fuente))
 
 class ActualidadTest(unittest.TestCase):
+    def test_sin_margen_no_hay_consultas_ni_avance(self):
+        from monitor_supabase import main
+        with patch("sys.argv", ["monitor_supabase.py", "--modo", "actualidad"]), \
+             patch.dict("os.environ", {"CHILECOMPRA_TICKET":"prueba","GITHUB_EVENT_NAME":"workflow_dispatch"}), \
+             patch("monitor_supabase.Store") as db, patch("monitor_supabase.monitor_actualidad") as monitor:
+            for margen in (False, None):
+                db.return_value.request.return_value = margen
+                with self.assertRaises(RuntimeError):
+                    main()
+            monitor.assert_not_called()
+            db.return_value.save_cursor.assert_not_called()
+
     def test_normalizacion_anidada_conserva_huella(self):
         item = compra("NORMAL-1-COT26", "2026-11-20T19:30:00Z",
                       "2026-11-20 19:00")
