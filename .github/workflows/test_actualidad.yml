@@ -3,6 +3,8 @@ on:
   push:
     branches:
       - feature/monitor-actualidad
+      - main
+    paths: [".github/workflows/test_actualidad.yml", "monitor_supabase.py", "test_actualidad.py"]
   pull_request:
     paths:
       - monitor_supabase.py
@@ -19,3 +21,25 @@ jobs:
           python-version: '3.12'
       - run: python -m py_compile monitor_supabase.py
       - run: python -m unittest -v test_actualidad.py test_recuperacion_atrasos.py test_horario_faro.py test_paginacion.py
+
+  ciclo:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event.head_commit.message == 'FARO ciclo controlado tras compactacion verificada'
+    concurrency:
+      group: faro-actualidad
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Consultar cambios recientes
+        env:
+          CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PYTHONUNBUFFERED: '1'
+        run: python monitor_supabase.py --modo actualidad
