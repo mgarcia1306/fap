@@ -1,5 +1,6 @@
 """Envío extraordinario de un solo perfil de prueba, invocado manualmente."""
 import hashlib
+import json
 import os
 import smtplib
 import ssl
@@ -84,8 +85,14 @@ if __name__ == "__main__":
     if os.environ["SUPABASE_URL"].rstrip("/") != URL_RADAR or os.environ["SMTP_USER"] != ORIGEN:
         raise SystemExit("Configuración de piloto incorrecta")
     perfil, contacto = perfil_piloto()
+    db = Store()
+    if os.getenv("SOLO_ENTREGAR") != "1":
+        resumen = run(db, perfiles=[perfil], ejecutar=True, inmediato=True, ticket=os.environ["CHILECOMPRA_TICKET"])
+        print(json.dumps(resumen), flush=True)
+        if resumen["errores"]:
+            raise SystemExit("Error consultando detalles")
+        if not resumen["coincidencias"] or os.getenv("SOLO_EVALUAR") == "1":
+            raise SystemExit(0)
     with smtplib.SMTP_SSL("smtp.gmail.com",465,context=ssl.create_default_context(),timeout=30) as smtp:
         smtp.login(ORIGEN,os.environ["SMTP_PASSWORD"])
-        db = Store()
-        run(db, perfiles=[perfil], ejecutar=True, ticket=os.environ["CHILECOMPRA_TICKET"])
         print(entregar(db,perfil,contacto,smtp))

@@ -3,8 +3,6 @@ on:
   push:
     branches:
       - feature/monitor-actualidad
-      - main
-    paths: [".github/workflows/test_actualidad.yml"]
   pull_request:
     paths:
       - monitor_supabase.py
@@ -21,21 +19,3 @@ jobs:
           python-version: '3.12'
       - run: python -m py_compile monitor_supabase.py
       - run: python -m unittest -v test_actualidad.py test_recuperacion_atrasos.py test_horario_faro.py test_paginacion.py
-
-  reactivar:
-    needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event.head_commit.message == 'FARO reactivar monitor tras ciclo 48922885482'
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions:
-      actions: write
-    steps:
-      - name: Reactivar solo el flujo de actualidad existente
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          ruta='repos/mgarcia1306/fap/actions/workflows/actualidad.yml'
-          test "$(gh api "$ruta" --jq .state)" = disabled_manually
-          gh api -X PUT "$ruta/enable"
-          test "$(gh api "$ruta" --jq .state)" = active

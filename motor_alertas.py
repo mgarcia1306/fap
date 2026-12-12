@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 from urllib.parse import quote
 from monitor_supabase import Store, API_URL, parse_dt
-from matching_alertas import evaluar, clave_alerta
+from matching_alertas import evaluar, clave_alerta, prioridad
 from perfiles_alertas import cargar_perfiles, proxima_entrega, URL_RADAR
 
 def huella(raw):
@@ -37,6 +37,23 @@ def detalle_minimo(response, codigo):
         direccion_entrega=entrega.get("direccion_entrega"), plazo_entrega_dias=entrega.get("plazo_entrega_dias"),
         id_orden_compra=id_oc, documentos=[
         {k:v for k,v in x.items() if k in ("id","nombre")} for x in (p.get("documentos") or [])])
+
+def vigente(payload, fila):
+    # La ficha puede haber cambiado durante una pausa del monitor.
+    estado = (payload.get("estado") or {}).get("codigo")
+    llamado = (payload.get("convocatoria") or {}).get("estado_convocatoria")
+    fechas = payload.get("fechas") or {}
+    if estado != "publicada" or str(llamado) != str(fila["convocatoria"]) or fechas.get("fecha_cancelacion"):
+        return False
+    # Ambas respuestas de v2 expresan hora de pared de Chile. El listado
+    # persiste esta representación en UTC y el detalle puede omitir segundos.
+    for campo in ("fecha_cierre","fecha_ultimo_cambio"):
+        if not fechas.get(campo) or not fila.get(campo):
+            return False
+        if str(fechas[campo])[:16].replace(" ","T") != str(fila[campo])[:16].replace(" ","T"):
+            return False
+    return True
+
 
 def fetch_detail(ticket, codigo):
     # Una solicitud por intento; sin reintentos automáticos.
@@ -87,28 +104,54 @@ def alternar_regiones(filas, ahora):
 
 
 def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail,
-        perfiles=None, persistir=False, ahora=None):
+        perfiles=None, persistir=False, ahora=None, inmediato=False):
     if not 0 <= limite <= 5:
         raise ValueError("Límite piloto: 0 a 5")
     if ejecutar and not ticket:
         raise ValueError("Falta ticket")
     ahora = ahora or datetime.now(timezone.utc)
     result = dict.fromkeys(("candidatos","cache","pendientes","consultas","guardados","errores",
-                            "coincidencias","encoladas"), 0)
+                            "coincidencias","encoladas","descartadas","sin_senal","desactualizadas"), 0)
     if perfiles == []:
         return result
     presupuesto_agotado = False
     filas = candidatos(db, region, perfiles)
-    # Los detalles en caché se evalúan sin gastar el cupo de ChileCompra.
-    cached = (f for f in filas if f["productos_solicitados"] is not None)
-    pendientes = (f for f in filas if f["productos_solicitados"] is None)
-    from itertools import chain
-    for row in chain(cached, alternar_regiones(pendientes, ahora)):
-        compatibles = [p for p in (perfiles or []) if p["activo"] and
-                       (not p["regiones"] or row["region_codigo"] in p["regiones"])]
-        if perfiles is not None and not compatibles:
-            continue
+    grupos = defaultdict(list)
+    por_fila = {}
+    for row in filas:
         result["candidatos"] += 1
+        if str(row["convocatoria"]) not in ("1","2"):
+            result["pendientes"] += 1
+            continue
+        compatibles = []
+        nivel = 1 if perfiles is None else 0
+        for perfil in perfiles or []:
+            puntos = prioridad(perfil,row)
+            if puntos < 0:
+                continue
+            disponible = ahora if inmediato else proxima_entrega(perfil["plan"],ahora)
+            if ((perfil.get("vence") and disponible >= perfil["vence"])
+                    or disponible >= parse_dt(row["fecha_cierre"])):
+                continue
+            compatibles.append((perfil,disponible))
+            nivel = max(nivel,puntos)
+        if perfiles is not None and not compatibles:
+            result["descartadas"] += 1
+            continue
+        por_fila[row["id"]] = compatibles
+        if row["productos_solicitados"] is not None:
+            grupos[5].append(row)
+        elif nivel:
+            grupos[nivel].append(row)
+        else:
+            result["sin_senal"] += 1
+            result["pendientes"] += 1
+
+    # Caché vigente primero. Alternar regiones sólo entre compras de igual prioridad.
+    orden = (row for nivel in sorted(grupos,reverse=True)
+             for row in alternar_regiones(grupos[nivel],ahora))
+    for row in orden:
+        compatibles = por_fila[row["id"]]
         detail = row
         if row["productos_solicitados"] is None:
             result["pendientes"] += 1
@@ -120,7 +163,11 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
                 continue
             result["consultas"] += 1
             try:
-                detail = detalle_minimo(fetch(ticket,row["codigo"]),row["codigo"])
+                respuesta = fetch(ticket,row["codigo"])
+                detail = detalle_minimo(respuesta,row["codigo"])
+                if perfiles is not None and not vigente(respuesta["payload"],row):
+                    result["desactualizadas"] += 1
+                    continue
             except Exception as exc:
                 result["tipo_error"] = type(exc).__name__
                 if getattr(exc,"code",None):
@@ -132,25 +179,26 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
                     p_cambio=row["fecha_ultimo_cambio"],p_detalle=detail)):
                 continue
             result["guardados"] += 1
+            result["pendientes"] -= 1
         else:
             result["cache"] += 1
-        if row["convocatoria"] not in ("1","2"):
+        if not detail.get("productos_solicitados"):
+            result["pendientes"] += 1
             continue
-        for perfil in compatibles:
+        hubo_match = False
+        for perfil,disponible in compatibles:
             if not evaluar(perfil,row,detail):
                 continue
+            hubo_match = True
             cliente, oid, llamado = clave_alerta(perfil["id"],row["id"],int(row["convocatoria"]))
-            disponible = proxima_entrega(perfil["plan"],ahora)
-            if perfil.get("vence") and disponible >= perfil["vence"]:
-                continue
-            if disponible >= parse_dt(row["fecha_cierre"]):
-                continue
             result["coincidencias"] += 1
             if persistir:
                 creada = db.request("rpc/faro_encolar","POST",data={
                     "p_cliente":cliente,"p_id":oid,"p_llamado":llamado,"p_version":row["version"],
                     "p_plan":perfil["plan"],"p_fecha":disponible.isoformat()})
                 result["encoladas"] += int(creada)
+        if perfiles is not None and not hubo_match:
+            result["descartadas"] += 1
     return result
 
 def main():

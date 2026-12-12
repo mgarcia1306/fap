@@ -98,7 +98,7 @@ def preparar_pendientes(db, perfiles, destino, ahora, plantilla=None,region=None
         offset = 0
         while True:
             pagina = db.request("faro_alertas",params={"select":"oportunidad_id,convocatoria",
-                "cliente_id":"eq."+perfil["id"],"disponible_at":"lte."+ahora.isoformat(),
+                "cliente_id":"eq."+perfil["id"],"estado_entrega":"eq.pendiente","disponible_at":"lte."+ahora.isoformat(),
                 "order":"oportunidad_id.asc,convocatoria.asc","limit":200,"offset":offset})
             for alerta in pagina:
                 f = candidatas.get(alerta["oportunidad_id"])

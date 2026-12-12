@@ -24,6 +24,8 @@ class Piloto(unittest.TestCase):
         db.ids=[1]
         def detalle(ticket,codigo):
             r=response(ticket,codigo)
+            r["payload"].update(estado={"codigo":"publicada"},convocatoria={"estado_convocatoria":db.llamado},
+                fechas={"fecha_cierre":"2030-12-01T12:00:00Z","fecha_ultimo_cambio":"2026-11-29T12:00:00Z"})
             r["payload"]["productos_solicitados"]=[{"codigo_producto":"30111601","nombre":"Cemento"}]
             return r
         perfiles=[perfil_comercial(ficha(rubros_macro=["3011"]),AHORA)]
@@ -149,3 +151,42 @@ class DestinatarioExclusivo(unittest.TestCase):
             with self.subTest(otro=otro), patch.dict("os.environ", {"FARO_PILOT_EMAIL": otro}):
                 with self.assertRaises(ValueError):
                     destinatario()
+
+class PrioridadComercial(unittest.TestCase):
+    def test_prioridad_antes_de_reservar_y_estado_real(self):
+        p=perfil_comercial(ficha(productos_estrella=["guantes de nitrilo"],
+                          rubros_macro=["insumos médicos"],monto_max=50000),AHORA)
+        db=FakeDB()
+        leer=db.request
+        def consulta(tabla,*args,**kwargs):
+            rows=leer(tabla,*args,**kwargs)
+            if tabla=="faro_candidatos":
+                for i,(f,titulo) in enumerate(zip(rows,["Papel","Usado guante nitrilo",
+                     "Insumo médico","Guante examen de nitrilo","Guantes nitrilo",
+                     "Guantes nitrilo","Guantes"])):
+                    f.update(titulo=titulo,monto=60000 if i==4 else 45000,moneda="CLP",
+                             region_codigo=5 if i==5 else 14)
+            return rows
+        db.request=consulta
+        def detalle(ticket,codigo):
+            r=response(ticket,codigo)
+            r["payload"].update(estado={"codigo":"publicada"},convocatoria={"estado_convocatoria":"1"},
+                fechas={"fecha_cierre":"2030-12-01T12:00:00Z","fecha_ultimo_cambio":"2026-11-29T12:00:00Z"},
+                productos_solicitados=[{"nombre":"Guante examen","descripcion":"Nitrilo"}
+                                       if codigo=="4" else {"nombre":"Gasas"}])
+            return r
+        fetch=Mock(side_effect=detalle)
+        r=run(db,limite=2,ejecutar=True,ticket="x",perfiles=[p],fetch=fetch,ahora=AHORA)
+        self.assertEqual([a.args[1] for a in fetch.call_args_list],["4","3"])
+        self.assertEqual((r["pendientes"],r["descartadas"],r["coincidencias"],r["sin_senal"]),(2,4,1,1))
+
+    def test_cambio_en_origen_y_exclusiones(self):
+        from motor_alertas import vigente
+        from matching_alertas import evaluar
+        p=perfil_comercial(ficha(productos_estrella=["jeringas"],rubros_macro=["42"],
+                          exclusiones=["veterinaria"]),AHORA)
+        f=dict(elegible_alerta=True,region_codigo=14,convocatoria="1",titulo="insumos médicos")
+        self.assertFalse(vigente({"estado":{"codigo":"cancelada"}},f))
+        self.assertFalse(evaluar(p,f,{"productos_solicitados":[{"nombre":"Jeringa veterinaria"}]}))
+        self.assertFalse(evaluar(p,f,{"productos_solicitados":[{"nombre":"Vendas","codigo_producto":"42111111"}]}))
+        self.assertTrue(evaluar(p,f,{"productos_solicitados":[{"nombre":"Jeringa de 5 ml"}]}))

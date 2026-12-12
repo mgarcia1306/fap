@@ -12,34 +12,64 @@ def codigo_coincide(codigo, filtro):
     # Los prefijos explícitos representan segmento, familia, clase o producto.
     return codigo.startswith(filtro)
 
+def palabras(valor):
+    # No convertir «gas» en «ga» ni buscar subcadenas dentro de otras palabras.
+    return {w[:-1] if len(w)>4 and w.endswith(("as","os","es")) else w
+            for w in re.findall(r"[a-z0-9]+", normalizar(valor))
+            if w not in {"de","del","la","las","los","el","en","y","con","para"}}
+
+
+def coincide(termino, texto):
+    tokens = palabras(termino)
+    return bool(tokens) and tokens <= texto
+
+
+def prioridad(perfil, fila):
+    """-1 excluida, 0 sin señal suficiente, 1–4 prioridad de consulta."""
+    from decimal import Decimal
+    if not perfil.get("activo") or not fila.get("elegible_alerta"):
+        return -1
+    if perfil.get("regiones") and fila.get("region_codigo") not in perfil["regiones"]:
+        return -1
+    titulo = palabras(fila.get("titulo"))
+    if any(coincide(x,titulo) for x in perfil.get("excluir",[])):
+        return -1
+    if perfil.get("monto_min") or perfil.get("monto_max") is not None:
+        if fila.get("monto") is None or fila.get("moneda") != "CLP":
+            return -1
+        monto = Decimal(str(fila["monto"]))
+        if ((perfil.get("monto_min") and monto < Decimal(str(perfil["monto_min"]))) or
+                (perfil.get("monto_max") is not None and monto > Decimal(str(perfil["monto_max"])))):
+            return -1
+    terminos = perfil.get("terminos",[])
+    if any(coincide(t,titulo) for t in terminos):
+        return 4
+    if any(coincide(r,titulo) for r in perfil.get("rubros",[])):
+        return 3
+    if any(codigo_coincide(w,c) for w in titulo for c in perfil.get("unspsc",[])):
+        return 3
+    if any(palabras(t) & titulo for t in terminos):
+        return 2
+    # Un código UNSPSC suele figurar sólo en el detalle.
+    return int(bool(perfil.get("unspsc")))
+
+
 def evaluar(perfil, oportunidad, detalle):
-    if not oportunidad.get("elegible_alerta"):
-        return False
-    regiones = perfil.get("regiones",[])
-    if regiones and oportunidad.get("region_codigo") not in regiones:
-        return False
-    if not perfil.get("activo",False):
+    if prioridad(perfil,oportunidad) < 0:
         return False
     productos = detalle.get("productos_solicitados") or []
-    texto = normalizar(" ".join([str(oportunidad.get("titulo") or ""),str(detalle.get("descripcion") or "")]+[str(p.get(k) or "") for p in productos for k in ("nombre_producto","nombre","descripcion","especificaciones")]))
-    if any(normalizar(x) in texto for x in perfil.get("excluir",[]) if str(x).strip()):
+    lineas = [palabras(" ".join(str(p.get(k) or "") for k in
+              ("nombre_producto","nombre","descripcion","especificaciones"))) for p in productos]
+    if any(coincide(x,linea) for x in perfil.get("excluir",[])
+           for linea in [palabras(detalle.get("descripcion")),*lineas]):
         return False
-    if perfil.get("monto_min") or perfil.get("monto_max") is not None:
-        from decimal import Decimal
-        if oportunidad.get("monto") is None or oportunidad.get("moneda") != "CLP":
-            return False
-        monto = Decimal(str(oportunidad["monto"]))
-        if (perfil.get("monto_min") and monto < Decimal(perfil["monto_min"])) or (
-                perfil.get("monto_max") is not None and monto > Decimal(perfil["monto_max"])):
-            return False
-    if any(codigo_coincide(p.get("codigo_producto"),f) for p in productos for f in perfil.get("unspsc",[])):
-        return True
-    if perfil.get("terminos"):
-        # El formulario actual también admite productos literales sin código.
-        return any(re.search(r"(?<!\w)"+re.escape(normalizar(t))+r"(?!\w)",normalizar(p.get(k)))
-                   for t in perfil.get("terminos",[]) for p in productos
-                   for k in ("nombre","nombre_producto","descripcion","especificaciones"))
-    return False
+    # Cuando hay productos concretos, el rubro ordena la búsqueda sin ampliar el envío.
+    filtros = perfil.get("codigos_producto",[])
+    if not filtros and not perfil.get("terminos"):
+        filtros = perfil.get("unspsc",[])
+    return (any(codigo_coincide(p.get("codigo_producto"),f) for p in productos for f in filtros)
+            or any(coincide(t,linea) for t in perfil.get("terminos",[]) for linea in lineas))
+
 
 def clave_alerta(cliente_id, oportunidad_id, convocatoria):
     if convocatoria not in (1,2):

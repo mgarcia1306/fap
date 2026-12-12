@@ -59,7 +59,8 @@ def perfil_comercial(fila, ahora):
     if not (codigos or terminos):
         return None
     return dict(id=fila["rut_empresa"],activo=True,plan=plan,regiones=regiones,
-                unspsc=codigos,terminos=terminos,excluir=fila.get("exclusiones") or [],
+                unspsc=codigos,terminos=terminos,rubros=[v for v in rubros if v not in codigos],
+                codigos_producto=[v for v in productos if v in codigos],excluir=fila.get("exclusiones") or [],
                 monto_min=fila.get("monto_min"),monto_max=fila.get("monto_max"),vence=vence)
 
 

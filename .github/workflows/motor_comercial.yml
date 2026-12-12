@@ -1,5 +1,8 @@
 name: FARO - Piloto comercial manual
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/motor_comercial.yml']
   workflow_dispatch:
     inputs:
       entrega_piloto:
@@ -17,6 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   piloto:
+    if: github.event_name == 'workflow_dispatch' || (github.run_attempt == 1 && github.event.head_commit.message == 'FARO priorizar perfiles y consultar solo el piloto')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -27,7 +31,7 @@ jobs:
       - run: python -m pip install openpyxl==3.1.5
       - run: python -m unittest discover -q
       - name: Perfiles de FARO
-        if: ${{ !inputs.entrega_piloto }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.entrega_piloto }}
         env:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
@@ -40,12 +44,13 @@ jobs:
           python motor_alertas.py --borradores "$RUNNER_TEMP/correos" "${args[@]}"
 
       - name: Enviar informe extraordinario del piloto
-        if: ${{ inputs.entrega_piloto }}
+        if: ${{ inputs.entrega_piloto || github.event_name == 'push' }}
         env:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           FARO_PILOT_EMAIL: ${{ secrets.FARO_PILOT_EMAIL }}
+          SOLO_EVALUAR: ${{ github.event_name == 'push' && '1' || '0' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
