@@ -1,8 +1,5 @@
 name: FARO - Piloto comercial manual
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/motor_comercial.yml']
   workflow_dispatch:
     inputs:
       entrega_piloto:
@@ -25,7 +22,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   piloto:
-    if: github.event_name == 'workflow_dispatch' || (github.run_attempt == 1 && github.event.head_commit.message == 'FARO verificar entrega conjunta desde cache con ambos perfiles activos')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -34,10 +30,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install openpyxl==3.1.5
-      - if: github.event_name == 'workflow_dispatch'
-        run: python -m unittest discover -q
+      - run: python -m unittest discover -q
       - name: Perfiles de FARO
-        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.entrega_piloto }}
+        if: ${{ !inputs.entrega_piloto }}
         env:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
@@ -50,14 +45,14 @@ jobs:
           python motor_alertas.py --borradores "$RUNNER_TEMP/correos" "${args[@]}"
 
       - name: Piloto con caché compartida y entregas individuales
-        if: ${{ inputs.entrega_piloto || github.event_name == 'push' }}
+        if: ${{ inputs.entrega_piloto }}
         env:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           FARO_PILOT_EMAIL: ${{ secrets.FARO_PILOT_EMAIL }}
           SOLO_EVALUAR: ${{ inputs.modo_piloto == 'evaluar' && '1' || '0' }}
-          SOLO_ENTREGAR: ${{ (github.event_name == 'push' || inputs.modo_piloto == 'entregar') && '1' || '0' }}
+          SOLO_ENTREGAR: ${{ inputs.modo_piloto == 'entregar' && '1' || '0' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
