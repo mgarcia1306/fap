@@ -4,7 +4,7 @@ on:
     branches:
       - feature/monitor-actualidad
       - main
-    paths: [".github/workflows/test_actualidad.yml", "monitor_supabase.py", "test_actualidad.py"]
+    paths: [".github/workflows/test_actualidad.yml"]
   pull_request:
     paths:
       - monitor_supabase.py
@@ -22,24 +22,20 @@ jobs:
       - run: python -m py_compile monitor_supabase.py
       - run: python -m unittest -v test_actualidad.py test_recuperacion_atrasos.py test_horario_faro.py test_paginacion.py
 
-  ciclo:
+  reactivar:
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event.head_commit.message == 'FARO ciclo controlado tras compactacion verificada'
-    concurrency:
-      group: faro-actualidad
-      cancel-in-progress: false
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event.head_commit.message == 'FARO reactivar monitor tras ciclo 48922885482'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 2
+    permissions:
+      actions: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Consultar cambios recientes
+      - name: Reactivar solo el flujo de actualidad existente
         env:
-          CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-          SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          PYTHONUNBUFFERED: '1'
-        run: python monitor_supabase.py --modo actualidad
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          ruta='repos/mgarcia1306/fap/actions/workflows/actualidad.yml'
+          test "$(gh api "$ruta" --jq .state)" = disabled_manually
+          gh api -X PUT "$ruta/enable"
+          test "$(gh api "$ruta" --jq .state)" = active
