@@ -123,3 +123,37 @@ def cargar_perfiles(consultar=pagina_clientes, ahora=None):
             if perfil:
                 perfiles.append(aplicar_catalogo(perfil))
         params["rut_empresa"] = "gt."+pagina[-1]["rut_empresa"]
+
+
+def cargar_cobertura(consultar=pagina_clientes, ahora=None):
+    """Cobertura de clientes activos y consentidos, independiente del horario.
+    None significa nacional; conjunto vacío significa ausencia de cobertura.
+    Los errores de lectura o datos inválidos nunca equivalen a cobertura vacía.
+    """
+    ahora = ahora or datetime.now(timezone.utc)
+    params = dict(select="rut_empresa,cobertura_tipo,cobertura",
+                  estado="ilike.activo", acepta_terminos="is.true",
+                  acepta_alertas="is.true", order="rut_empresa.asc", limit=200,
+                  fecha_inicio="lte."+ahora.isoformat())
+    regiones = set()
+    nacional = False
+    while True:
+        pagina = consultar(params.copy())
+        if not isinstance(pagina, list):
+            raise ValueError("Respuesta de cobertura inválida")
+        if not pagina:
+            return None if nacional else regiones
+        for fila in pagina:
+            tipo, cobertura = fila["cobertura_tipo"], fila["cobertura"]
+            if tipo == "NACIONAL" and cobertura == []:
+                nacional = True
+            elif (tipo == "REGIONAL" and isinstance(cobertura, list)
+                  and cobertura and all(type(r) is int and 1 <= r <= 16 for r in cobertura)):
+                regiones.update(cobertura)
+            else:
+                raise ValueError("Cobertura de cliente inválida")
+        ultimo = pagina[-1]["rut_empresa"]
+        filtro = "gt."+ultimo
+        if params.get("rut_empresa") == filtro:
+            raise ValueError("Paginación de cobertura sin avance")
+        params["rut_empresa"] = filtro
