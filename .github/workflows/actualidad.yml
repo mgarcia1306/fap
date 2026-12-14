@@ -4,16 +4,19 @@ name: FARO - Monitor de actualidad
 # El cron nativo se desactiva al habilitar el scheduler externo.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/actualidad.yml']
 
 permissions:
   contents: read
 
-concurrency:
-  group: faro-actualidad
-  cancel-in-progress: false
-
 jobs:
   reciente:
+    if: github.event_name == 'workflow_dispatch' || (github.run_attempt == 1 && github.event.head_commit.message == 'FARO integrar cobertura comercial y recuperar siete dias por region')
+    concurrency:
+      group: faro-actualidad
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,15 +31,41 @@ jobs:
       - name: Verificar credenciales
         env:
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
+          FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: |
+          test -n "$FARO_CLIENTES_SECRET_KEY"
+          test "$FARO_CLIENTES_SECRET_KEY" != "$SUPABASE_SECRET_KEY"
           test -n "$CHILECOMPRA_TICKET"
           test -n "$SUPABASE_SECRET_KEY"
       - name: Consultar cambios recientes
         env:
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
+          FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PYTHONUNBUFFERED: '1'
         run: python monitor_supabase.py --modo actualidad
+
+  regiones:
+    needs: reciente
+    concurrency:
+      group: faro-retrospectiva
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Continuar ventanas pendientes
+        env:
+          CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
+          FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PYTHONUNBUFFERED: '1'
+        run: python monitor_supabase.py --modo regiones

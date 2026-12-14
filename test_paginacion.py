@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from monitor_supabase import (
     fetch_changes, fetch_publications, _fetch_pages, TooManyPagesError, MAX_PAGES,
-    synchronize_window,
+    synchronize_window, api_wallclock_chile_as_utc,
 )
 
 UTC = timezone.utc
@@ -118,10 +118,10 @@ class PaginationTests(unittest.TestCase):
             def save_cursor(self, *args, **kwargs):
                 self.saved = True
         db = DB()
-        def pages(ticket, since, until):
+        def pages(ticket, since, until, filter_mode="cambios"):
             if until - since > timedelta(minutes=40):
                 raise TooManyPagesError("36")
-            if since == START:
+            if since == START or since == api_wallclock_chile_as_utc(START):
                 return []
             raise RuntimeError("API falló en segunda mitad")
         with patch("monitor_supabase._fetch_pages", side_effect=pages):

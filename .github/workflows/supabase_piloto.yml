@@ -34,6 +34,7 @@ jobs:
       - name: Verificar secrets requeridos
         env:
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
+          FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: |
           test -n "$CHILECOMPRA_TICKET" || { echo "::error::Falta CHILECOMPRA_TICKET"; exit 1; }
@@ -41,6 +42,7 @@ jobs:
       - name: Sincronizar una ventana de Compra Agil
         env:
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
+          FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           PYTHONUNBUFFERED: '1'

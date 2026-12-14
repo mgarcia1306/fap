@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import random
+import re
+from perfiles_alertas import cargar_cobertura, URL_RADAR
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
@@ -17,8 +19,8 @@ API_URL = "https://api2.mercadopublico.cl/v2/compra-agil"
 SOURCE = "compra_agil_v2"
 RECENT_CURSOR = "compra_agil_v2_reciente"
 RECENT_LOOKBACK = timedelta(minutes=90)
-# Cohorte permanente: compras publicadas desde la hora de inicio en Chile.
-PILOT_START = datetime(2026, 11, 20, 18, 51, tzinfo=ZoneInfo("America/Santiago"))
+REGIONAL = "faro_region_"
+RETROSPECTIVA = timedelta(days=7)
 OVERLAP = timedelta(minutes=20)
 WINDOW = timedelta(hours=1)
 MAX_PAGES = 30
@@ -225,11 +227,6 @@ def api_publication_local(item):
     return stamp.replace(tzinfo=None).replace(tzinfo=CHILE_TZ)
 
 
-def pertenece_piloto(item):
-    publicada = api_publication_local(item)
-    return publicada >= PILOT_START
-
-
 def as_text(value):
     if isinstance(value, dict):
         return str(value.get("nombre") or value.get("descripcion") or value.get("codigo") or "")
@@ -280,37 +277,61 @@ def normalize(item):
     return record, digest
 
 
-def guardar_oportunidad(db, code, record, digest):
-    """Persiste una compra; conserva el código en el error para diagnosticar fallos.
+def fecha_chile(valor):
+    return datetime.fromisoformat(valor.replace("Z","+00:00")).replace(tzinfo=CHILE_TZ)
 
-    La RPC hace upsert por (fuente, codigo) y deduplica cambios por huella,
-    de modo que reintentar una solicitud con respuesta perdida es seguro.
-    """
+
+def vigente(record, ahora):
+    raw = record["datos_originales"]
+    fechas = raw["fechas"]
+    llamado = str((raw.get("convocatoria") or {}).get("estado_convocatoria"))
+    if record["estado_codigo"] != "publicada" or llamado not in ("1","2") or fechas.get("fecha_cancelacion"):
+        return False
     try:
-        result = db.request("rpc/faro_guardar_oportunidad", method="POST",
-                            data={"p_registro": record, "p_huella": digest})
-    except Exception as exc:
-        raise RuntimeError(f"Fallo guardando oportunidad {code}: {exc}") from exc
-    if not isinstance(result, int) or result <= 0:
-        raise RuntimeError(f"No se confirmó el guardado de {code}")
+        cierre = fecha_chile(record["fecha_cierre"])
+        especifica = fechas.get("fecha_cierre_"+("primer" if llamado=="1" else "segundo")+"_llamado")
+        return (api_publication_local(raw) <= ahora < cierre and
+                (not especifica or fecha_chile(especifica).replace(second=0,microsecond=0)
+                 == cierre.replace(second=0,microsecond=0)))
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
-def seleccionar_versiones_comerciales(items, regiones, existentes):
+def firma_comercial(r):
+    return (r["region_codigo"],r["fecha_cierre"],r["estado_codigo"],
+            (r["datos_originales"].get("convocatoria") or {}).get("estado_convocatoria"))
+
+
+def seleccionar_versiones_comerciales(items, regiones, existentes, ahora=None):
     """Selección previa a escritura; None representa cobertura nacional.
 
     Conserva la versión más reciente por código. Ante empate ambiguo,
     prefiere un estado no publicado para evitar alertas incorrectas.
     Las fichas existentes reciben actualizaciones aunque pierdan cobertura.
     """
+    ahora = ahora or datetime.now(timezone.utc)
     ultimas = {}
     for item in items:
         record, digest = normalize(item)
         code = record["codigo"]
         anterior = ultimas.get(code)
         fecha = parse_dt(record["fecha_ultimo_cambio"])
-        prioridad = (fecha, record["estado_codigo"] != "publicada")
-        if anterior is None or prioridad >= anterior[0]:
-            ultimas[code] = (prioridad, record, digest)
+        region = record["region_codigo"]
+        if isinstance(region,str) and region.isdecimal():
+            record["region_codigo"] = region = int(region)
+        if type(region) is not int or not 1 <= region <= 16:
+            if record["estado_codigo"] == "publicada":
+                raise ValueError("Región compradora inválida")
+        if record["estado_codigo"] == "publicada" and not vigente(record,ahora):
+            record["estado_codigo"] = "en_revision"
+        if anterior and fecha == anterior[0]:
+            otro = anterior[1]
+            if otro["estado_codigo"] != "publicada" and record["estado_codigo"] == "publicada":
+                continue
+            if otro["estado_codigo"] == record["estado_codigo"] == "publicada" and firma_comercial(otro)!=firma_comercial(record):
+                record["estado_codigo"] = "en_revision"
+        if anterior is None or fecha >= anterior[0]:
+            ultimas[code] = (fecha, record, digest)
     seleccion = {}
     for code, (_, record, digest) in ultimas.items():
         region = record["region_codigo"]
@@ -322,30 +343,116 @@ def seleccionar_versiones_comerciales(items, regiones, existentes):
     return seleccion
 
 
-def guardar_versiones(db, items):
-    """Conserva cada versión observada y devuelve la última por código para el resumen."""
-    por_codigo = {}
-    for item in items:
-        record, digest = normalize(item)
-        versiones = por_codigo.setdefault(record["codigo"], {})
-        # La huella antigua cubre solo algunos campos. Una oferta o un llamado
-        # pueden cambiar sin alterar esa huella ni la hora informada.
-        contenido = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        versiones.setdefault(contenido, (record, digest))
-    ultimas = {}
-    for code, versiones in por_codigo.items():
-        ordenadas = sorted(versiones.values(), key=lambda v: parse_dt(v[0]["fecha_ultimo_cambio"]))
-        for record, digest in ordenadas:
-            guardar_oportunidad(db, code, record, digest)
-        ultimas[code] = ordenadas[-1][0]
-    return ultimas
+def guardar_versiones(db, items, regiones, ahora):
+    codigos = sorted({item["codigo"] for item in items})
+    existentes = set()
+    for i in range(0,len(codigos),100):
+        grupo = codigos[i:i+100]
+        if any(not re.fullmatch(r"[A-Za-z0-9_-]+",c) for c in grupo):
+            raise ValueError("Código de compra inválido")
+        filas = db.request("oportunidades",params=dict(select="codigo",fuente="eq."+SOURCE,
+                           codigo="in.("+",".join(grupo)+")"))
+        existentes.update(f["codigo"] for f in filas)
+    seleccion = seleccionar_versiones_comerciales(items, regiones, existentes, ahora)
+    lote = [dict(registro=r,huella=h,alta=r["estado_codigo"]=="publicada" and
+                 (regiones is None or r["region_codigo"] in regiones)) for r,h in seleccion.values()]
+    escritos = 0
+    for i in range(0,len(lote),50):
+        parte = lote[i:i+50]
+        n = db.request("rpc/faro_guardar_seleccion","POST",data={"p_lote":parte})
+        if type(n) is not int or not 0<=n<=len(parte):
+            raise RuntimeError("Lote sin confirmar")
+        escritos += n
+    print(f"Cobertura={sorted(regiones) if regiones is not None else 'nacional'} "
+          f"observadas={len(codigos)} seleccionadas={len(lote)} escrituras={escritos}",flush=True)
+    return escritos
 
 
-def synchronize_window(db, ticket, since, until):
-    entries = fetch_changes(ticket, since, until)
-    unique = guardar_versiones(db, entries)
-    db.save_cursor(until, len(unique))
-    return len(entries), len(unique)
+def listar(ticket, desde, hasta):
+    a,b = map(api_wallclock_chile_as_utc,(desde,hasta))
+    return fetch_publications(ticket,a,b) + fetch_changes(ticket,a,b)
+
+
+def synchronize_window(db,ticket,since,until):
+    entradas = listar(ticket,since,until)
+    ahora = datetime.now(timezone.utc)
+    n = guardar_versiones(db,entradas,cargar_cobertura(ahora=ahora),ahora)
+    db.save_cursor(until,n)
+    return len(entradas),n
+
+
+def territorios(db):
+    return {int(f["fuente"][len(REGIONAL):]):f for f in db.request("sincronizaciones",params={
+        "select":"fuente,ultimo_cambio_procesado_at,recuperar_hasta,estado",
+        "fuente":"in.("+",".join(REGIONAL+str(i) for i in range(1,17))+")"})}
+
+
+def preparar_regiones(db,regiones,ahora):
+    activas = set(range(1,17)) if regiones is None else regiones
+    anteriores = territorios(db)
+    cambios = []
+    previa = db.cursor(RECENT_CURSOR)
+    if previa and previa > ahora:
+        raise RuntimeError("Cursor reciente en el futuro")
+    for region in sorted(activas | anteriores.keys()):
+        fila = anteriores.get(region,{})
+        meta = fila.get("recuperar_hasta")
+        if region not in activas:
+            if not meta:
+                continue
+            inicio,objetivo = None,None
+        elif not meta:
+            inicio,objetivo = iso(ahora-RETROSPECTIVA),iso(ahora)
+        elif previa and previa < ahora-RECENT_LOOKBACK:
+            # Cubrir también interrupciones entre ventanas del monitor.
+            inicio = iso(min(previa,parse_dt(fila["ultimo_cambio_procesado_at"]))
+                         if fila["estado"]!="correcto" else previa)
+            objetivo = iso(ahora)
+        else:
+            continue
+        cambios.append(dict(fuente=REGIONAL+str(region),estado="pendiente",
+                       ultimo_cambio_procesado_at=inicio,recuperar_hasta=objetivo,
+                       actualizado_at=iso(ahora),registros_procesados=0))
+    if cambios:
+        db.upsert("sincronizaciones",cambios,"fuente")
+
+
+def recuperar_regiones(db,ticket,ahora,max_chunks=MAX_CHUNKS_PER_RUN):
+    limite = time.monotonic()+MAX_RUNTIME_SECONDS
+    regiones = cargar_cobertura(ahora=ahora)
+    filas = territorios(db)
+    pendientes = {r:f for r,f in filas.items() if f["recuperar_hasta"] and f["estado"]!="correcto"
+                  and (regiones is None or r in regiones)}
+    for _ in range(max_chunks):
+        if not pendientes or time.monotonic()+MIN_REMAINING_SECONDS>=limite:
+            break
+        desde = min(parse_dt(f["ultimo_cambio_procesado_at"]) for f in pendientes.values())
+        grupo = {r for r,f in pendientes.items() if parse_dt(f["ultimo_cambio_procesado_at"])==desde}
+        hasta = min(desde+WINDOW,*(parse_dt(pendientes[r]["recuperar_hasta"]) for r in grupo))
+        if hasta <= desde or hasta > ahora:
+            raise RuntimeError("Límites de recuperación inválidos")
+        entradas = listar(ticket,desde-timedelta(seconds=1),hasta)
+        # La recuperación solo recorre los territorios pendientes.
+        items = [x for x in entradas if str((x.get("institucion") or {}).get("region")) in {str(r) for r in grupo}]
+        n = guardar_versiones(db,items,grupo,ahora)
+        for r in sorted(grupo):
+            f = pendientes[r]
+            fin = hasta == parse_dt(f["recuperar_hasta"])
+            marca = iso(datetime.now(timezone.utc))
+            ok = db.request("sincronizaciones","PATCH",params={
+                "fuente":"eq."+f["fuente"],"recuperar_hasta":"eq."+f["recuperar_hasta"],
+                "ultimo_cambio_procesado_at":"eq."+f["ultimo_cambio_procesado_at"]},
+                data=dict(ultimo_cambio_procesado_at=iso(hasta),estado="correcto" if fin else "pendiente",
+                          registros_procesados=n,ultimo_exito_at=marca,ultima_ejecucion_at=marca,actualizado_at=marca),
+                prefer="return=representation")
+            if len(ok)!=1:
+                raise RuntimeError("Cobertura modificada durante la recuperación")
+            f["ultimo_cambio_procesado_at"]=iso(hasta)
+            if fin:
+                pendientes.pop(r)
+        print(f"Regiones {sorted(grupo)} confirmadas hasta {iso(hasta)}",flush=True)
+    print("Recuperaciones pendientes",sorted(pendientes),flush=True)
+    return len(pendientes)
 
 
 def recover_backlog(db, ticket, now, max_chunks=MAX_CHUNKS_PER_RUN,
@@ -389,47 +496,18 @@ def recover_backlog(db, ticket, now, max_chunks=MAX_CHUNKS_PER_RUN,
     return processed, cursor
 
 
-def monitor_actualidad(db, ticket, now):
-    """Consulta tanto publicaciones recientes como modificaciones recientes.
-
-    Ambos listados se unen por código y contenido y conservan las versiones observadas.
-    El cursor reciente solo avanza tras completar ambas consultas y la escritura.
-    """
-    if now < PILOT_START.astimezone(timezone.utc):
-        print("Piloto FARO: aún no comienza; sin consultas.", flush=True)
-        return 0
-    desde = max(now - RECENT_LOOKBACK, PILOT_START.astimezone(timezone.utc))
-    hasta = now
-    print(f"FARO piloto continuo: {iso(desde)} → {iso(hasta)}", flush=True)
-    # Consultas independientes: un proceso nuevo no siempre figura en
-    # una búsqueda exclusivamente basada en fecha de última modificación.
-    # La API v2 interpreta 'Z' como hora de pared Chile en los filtros.
-    # No modificar 'desde'/'hasta': el cursor persiste en UTC genuino.
-    desde_api = api_wallclock_chile_as_utc(desde)
-    hasta_api = api_wallclock_chile_as_utc(hasta)
-    print(f"Ventana API (hora Chile expresada en Z): "
-          f"{iso(desde_api)} → {iso(hasta_api)}", flush=True)
-    publicaciones = fetch_publications(ticket, desde_api, hasta_api)
-    cambios = fetch_changes(ticket, desde_api, hasta_api)
-    items = [item for item in publicaciones + cambios if pertenece_piloto(item)]
-    fuera_periodo = len(publicaciones) + len(cambios) - len(items)
-    unique = guardar_versiones(db, items)
-    db.save_cursor(hasta, len(unique), fuente=RECENT_CURSOR)
-    nuevas_hoy = sum(1 for record in unique.values()
-                    if record.get("fecha_publicacion")
-                    and parse_dt(record["fecha_publicacion"]).astimezone(CHILE_TZ).date()
-                    == now.astimezone(CHILE_TZ).date())
-    print(f"Actualidad OK: publicaciones_en_ventana={len(publicaciones)}, "
-          f"cambios_en_ventana={len(cambios)}, "
-          f"oportunidades_distintas={len(unique)}, "
-          f"fuera_del_piloto={fuera_periodo}, "
-          f"publicadas_hoy_en_ventana={nuevas_hoy}", flush=True)
-    return len(unique)
+def monitor_actualidad(db,ticket,now):
+    regiones = cargar_cobertura(ahora=now)
+    items = listar(ticket,now-RECENT_LOOKBACK,now)
+    escritos = guardar_versiones(db,items,regiones,now)
+    preparar_regiones(db,regiones,now)
+    db.save_cursor(now,escritos,fuente=RECENT_CURSOR)
+    return escritos
 
 
 def main():
     parser = argparse.ArgumentParser(description="FARO Compra Ágil → Supabase")
-    parser.add_argument("--modo", choices=("historico", "actualidad"),
+    parser.add_argument("--modo", choices=("historico", "actualidad", "regiones"),
                         default="historico")
     args = parser.parse_args()
     now = datetime.now(timezone.utc)
@@ -437,11 +515,15 @@ def main():
         print("Fuera de horario FARO (America/Santiago). Sin consultas.", flush=True)
         return
     ticket = os.environ["CHILECOMPRA_TICKET"]
+    if os.environ.get("SUPABASE_URL","").rstrip("/") != URL_RADAR:
+        raise RuntimeError("Proyecto de radar incorrecto")
     db = Store()
     if db.request("rpc/faro_margen_ingesta", "POST", data={}) is not True:
         raise RuntimeError("FARO pausado por espacio. No se consultó la API ni se avanzó el cursor.")
     if args.modo == "actualidad":
         monitor_actualidad(db, ticket, now)
+    elif args.modo == "regiones":
+        recuperar_regiones(db,ticket,now)
     else:
         deadline = time.monotonic() + MAX_RUNTIME_SECONDS
         recover_backlog(db, ticket, now, deadline=deadline)

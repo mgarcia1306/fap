@@ -3,32 +3,51 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from monitor_supabase import (monitor_actualidad, RECENT_CURSOR,
-    api_wallclock_chile_as_utc, pertenece_piloto, PILOT_START, normalize)
+    api_wallclock_chile_as_utc, RECENT_LOOKBACK, normalize, preparar_regiones, recuperar_regiones, iso)
 
-NOW = datetime(2026, 11, 20, 22, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 20, 22, 45, tzinfo=timezone.utc)
 
 def compra(codigo, cambio, publicada):
     return {"codigo": codigo, "nombre": "Prueba",
-            "estado": {"codigo": 2, "nombre": "Publicada"},
+            "institucion":{"region":5}, "convocatoria":{"estado_convocatoria":1},
+            "estado": {"codigo": "publicada", "nombre": "Publicada"},
             "fechas": {"fecha_ultimo_cambio": cambio, "fecha_publicacion": publicada,
-                       "fecha_cierre": "2026-11-19T17:00:00Z"}}
+                       "fecha_cierre": "2026-12-24T17:00:00Z"}}
 
 class FakeDB:
     def __init__(self):
         self.ingest = []
         self.cursors = []
-    def request(self, table, method="GET", data=None):
-        assert table == "rpc/faro_guardar_oportunidad"
-        self.ingest.append(data)
-        return len(self.ingest)
+        self.filas = {}
+    def cursor(self,fuente):
+        return self.cursors[-1][0] if self.cursors else None
+    def upsert(self,table,filas,conflict):
+        for f in filas:
+            self.filas[f["fuente"]]=f.copy()
+    def request(self,table,method="GET",params=None,data=None,prefer=None):
+        if table=="sincronizaciones":
+            if method=="PATCH":
+                self.filas[params["fuente"][3:]].update(data)
+                return [self.filas[params["fuente"][3:]].copy()]
+            return [f.copy() for f in self.filas.values()]
+        if table=="oportunidades":
+            return []
+        assert table=="rpc/faro_guardar_seleccion"
+        self.ingest.extend(dict(p_registro=i["registro"]) for i in data["p_lote"])
+        return len(data["p_lote"])
     def save_cursor(self, dt, count, fuente=None):
         self.cursors.append((dt,count,fuente))
 
 class ActualidadTest(unittest.TestCase):
+    def setUp(self):
+        cobertura = patch("monitor_supabase.cargar_cobertura",return_value={5,13})
+        self.cobertura = cobertura.start()
+        self.addCleanup(cobertura.stop)
+
     def test_sin_margen_no_hay_consultas_ni_avance(self):
         from monitor_supabase import main
         with patch("sys.argv", ["monitor_supabase.py", "--modo", "actualidad"]), \
-             patch.dict("os.environ", {"CHILECOMPRA_TICKET":"prueba","GITHUB_EVENT_NAME":"workflow_dispatch"}), \
+             patch.dict("os.environ", {"CHILECOMPRA_TICKET":"prueba","GITHUB_EVENT_NAME":"workflow_dispatch","SUPABASE_URL":"https://kqoxbbhazxlnqifzvfzh.supabase.co"}), \
              patch("monitor_supabase.Store") as db, patch("monitor_supabase.monitor_actualidad") as monitor:
             for margen in (False, None):
                 db.return_value.request.return_value = margen
@@ -82,39 +101,38 @@ class ActualidadTest(unittest.TestCase):
         self.assertEqual(api_wallclock_chile_as_utc(invierno).isoformat(),
                          "2026-07-20T17:30:00+00:00")
 
-    def test_piloto_filtra_inicio_en_chile_y_sigue_indefinidamente(self):
-        anterior = compra("ANT-1-COT26", "2026-11-20T19:00:00Z",
-                          "2026-11-20 18:50")
-        inicio = compra("NUE-1-COT26", "2026-11-20T19:00:00Z",
-                        "2026-11-20 18:51")
-        al_final = compra("FIN-1-COT26", "2026-12-20T00:00:00Z",
-                          "2026-12-20 00:00")
-        self.assertFalse(pertenece_piloto(anterior))
-        self.assertTrue(pertenece_piloto(inicio))
-        self.assertTrue(pertenece_piloto(al_final))
+    def test_error_faro_no_consulta_ni_avanza(self):
+        db=FakeDB()
+        self.cobertura.side_effect=RuntimeError("FARO no disponible")
+        with patch("monitor_supabase.listar") as consulta,self.assertRaises(RuntimeError):
+            monitor_actualidad(db,"ticket",NOW)
+        consulta.assert_not_called()
+        self.assertFalse(db.cursors or db.filas)
 
-    def test_cambio_de_compra_anterior_no_se_ingresa(self):
-        db = FakeDB()
-        antigua = compra("ANT-1-COT26", "2026-11-20T19:30:00Z",
-                         "2026-11-20 18:50")
-        nueva = compra("NUE-1-COT26", "2026-11-20T19:30:00Z",
-                       "2026-11-20 19:00")
-        with patch("monitor_supabase.fetch_publications", return_value=[nueva]), \
-             patch("monitor_supabase.fetch_changes", return_value=[antigua, nueva]):
-            n = monitor_actualidad(db, "ticket", NOW)
-        self.assertEqual(n, 1)
-        self.assertEqual(len(db.ingest), 1)
-        self.assertEqual(db.ingest[0]["p_registro"]["codigo"], "NUE-1-COT26")
-
-    def test_antes_de_inicio_no_consulta(self):
-        for momento in (PILOT_START.astimezone(timezone.utc)-timedelta(seconds=1),):
-            db = FakeDB()
-            with patch("monitor_supabase.fetch_publications") as pubs, \
-                 patch("monitor_supabase.fetch_changes") as changes:
-                self.assertEqual(monitor_actualidad(db,"ticket",momento), 0)
-            pubs.assert_not_called()
-            changes.assert_not_called()
-            self.assertEqual(db.cursors, [])
+    def test_siete_dias_interrupcion_reanudacion_y_nueva_region(self):
+        db=FakeDB()
+        preparar_regiones(db,{5,13},NOW)
+        inicio=NOW-timedelta(days=7)
+        with patch("monitor_supabase.listar",side_effect=[[],RuntimeError("fallo")]) as consultar:
+            with self.assertRaises(RuntimeError):
+                recuperar_regiones(db,"ticket",NOW)
+            self.assertEqual(consultar.call_args_list[0].args[1],inicio-timedelta(seconds=1))
+        preparar_regiones(db,{5,13,14},NOW)
+        self.assertEqual(db.filas["faro_region_14"]["ultimo_cambio_procesado_at"],iso(inicio))
+        self.assertEqual(db.filas["faro_region_5"]["ultimo_cambio_procesado_at"],iso(inicio+timedelta(hours=1)))
+        self.assertEqual(db.filas["faro_region_5"]["estado"],"pendiente")
+        for f in db.filas.values():
+            f["ultimo_cambio_procesado_at"]=iso(NOW-timedelta(minutes=15))
+        self.cobertura.return_value=None
+        with patch("monitor_supabase.listar",return_value=[]) as consulta:
+            self.assertEqual(recuperar_regiones(db,"ticket",NOW),0)
+            preparar_regiones(db,{5,13,14},NOW)
+            self.assertEqual(recuperar_regiones(db,"ticket",NOW),0)
+            consulta.assert_called_once()
+        preparar_regiones(db,set(),NOW)
+        self.assertIsNone(db.filas["faro_region_14"]["recuperar_hasta"])
+        preparar_regiones(db,{14},NOW)
+        self.assertEqual(db.filas["faro_region_14"]["estado"],"pendiente")
 
     def test_ventana_actual_y_cursor_independiente(self):
         db=FakeDB()
@@ -123,7 +141,7 @@ class ActualidadTest(unittest.TestCase):
              patch("monitor_supabase.fetch_changes",return_value=data) as fetch:
             n=monitor_actualidad(db,"ticket",NOW)
         self.assertEqual(n,1)
-        self.assertEqual(fetch.call_args.args[1],api_wallclock_chile_as_utc(PILOT_START.astimezone(timezone.utc)))
+        self.assertEqual(fetch.call_args.args[1],api_wallclock_chile_as_utc(NOW-RECENT_LOOKBACK))
         self.assertEqual(fetch.call_args.args[2],api_wallclock_chile_as_utc(NOW))
         self.assertEqual(db.cursors,[(NOW,1,RECENT_CURSOR)])
 
@@ -136,7 +154,7 @@ class ActualidadTest(unittest.TestCase):
             n=monitor_actualidad(db,"ticket",NOW)
         self.assertEqual(n,1)
         self.assertEqual([e["p_registro"]["fecha_ultimo_cambio"] for e in db.ingest],
-                         ["2026-11-20T19:00:00Z", "2026-11-20T19:30:00Z"])
+                         ["2026-11-20T19:30:00Z"])
 
     def test_error_no_mueve_cursor(self):
         db=FakeDB()
@@ -157,8 +175,8 @@ class ActualidadTest(unittest.TestCase):
         self.assertEqual(n, 1)
         self.assertEqual(db.ingest[0]["p_registro"]["codigo"], "NUEVA-1-COT26")
         self.assertEqual(db.cursors, [(NOW, 1, RECENT_CURSOR)])
-        pubs.assert_called_once_with("ticket", api_wallclock_chile_as_utc(PILOT_START.astimezone(timezone.utc)), api_wallclock_chile_as_utc(NOW))
-        changes.assert_called_once_with("ticket", api_wallclock_chile_as_utc(PILOT_START.astimezone(timezone.utc)), api_wallclock_chile_as_utc(NOW))
+        pubs.assert_called_once_with("ticket", api_wallclock_chile_as_utc(NOW-RECENT_LOOKBACK), api_wallclock_chile_as_utc(NOW))
+        changes.assert_called_once_with("ticket", api_wallclock_chile_as_utc(NOW-RECENT_LOOKBACK), api_wallclock_chile_as_utc(NOW))
 
     def test_ambas_fuentes_deduplicadas_y_prevalece_cambio_reciente(self):
         db = FakeDB()
@@ -173,8 +191,8 @@ class ActualidadTest(unittest.TestCase):
             n = monitor_actualidad(db, "ticket", NOW)
         self.assertEqual(n, 2)
         self.assertEqual([e["p_registro"]["codigo"] for e in db.ingest],
-                         ["A-1-COT26", "A-1-COT26", "B-1-COT26"])
-        self.assertEqual(db.ingest[1]["p_registro"]["fecha_ultimo_cambio"],
+                         ["A-1-COT26", "B-1-COT26"])
+        self.assertEqual(db.ingest[0]["p_registro"]["fecha_ultimo_cambio"],
                          "2026-11-20T19:30:00Z")
 
     def test_variantes_misma_hora_y_reintento_entre_listados(self):
@@ -184,10 +202,9 @@ class ActualidadTest(unittest.TestCase):
         segunda = dict(item, convocatoria={"estado_convocatoria": 2})
         with patch("monitor_supabase.fetch_publications", return_value=[primera]), \
              patch("monitor_supabase.fetch_changes", return_value=[primera, segunda, segunda]):
-            self.assertEqual(monitor_actualidad(db, "ticket", NOW), 1)
-        self.assertEqual([e["p_registro"]["datos_originales"]["convocatoria"]["estado_convocatoria"]
-                          for e in db.ingest], [1, 2])
-        self.assertEqual(db.cursors, [(NOW, 1, RECENT_CURSOR)])
+            self.assertEqual(monitor_actualidad(db, "ticket", NOW), 0)
+        self.assertEqual(db.ingest,[])
+        self.assertEqual(db.cursors,[(NOW,0,RECENT_CURSOR)])
 
     def test_error_publicaciones_no_guarda_cursor_ni_llama_cambios(self):
         db = FakeDB()
@@ -215,6 +232,11 @@ class ActualidadTest(unittest.TestCase):
 
 class PersistenciaRetryTests(unittest.TestCase):
     """Pruebas aisladas: no consultan ChileCompra ni escriben en Supabase."""
+
+    def setUp(self):
+        cobertura = patch("monitor_supabase.cargar_cobertura",return_value={5,13})
+        self.cobertura = cobertura.start()
+        self.addCleanup(cobertura.stop)
 
     @staticmethod
     def error_http(code):
@@ -255,12 +277,12 @@ class PersistenciaRetryTests(unittest.TestCase):
         abrir.assert_called_once()
         esperar.assert_not_called()
 
-    def test_error_de_guardado_identifica_codigo_y_no_avanza_cursor(self):
+    def test_lote_fallido_no_avanza_cursor(self):
         class FallaSegundaCompra(FakeDB):
-            def request(self, table, method="GET", data=None):
-                if data["p_registro"]["codigo"] == "FALLA-2-COT26":
+            def request(self,table,method="GET",**kwargs):
+                if table=="rpc/faro_guardar_seleccion":
                     raise RuntimeError("HTTP 522 simulado")
-                return super().request(table, method=method, data=data)
+                return super().request(table,method,**kwargs)
 
         db = FallaSegundaCompra()
         items = [
@@ -270,17 +292,17 @@ class PersistenciaRetryTests(unittest.TestCase):
         ]
         with patch("monitor_supabase.fetch_publications", return_value=items), \
              patch("monitor_supabase.fetch_changes", return_value=[]):
-            with self.assertRaisesRegex(RuntimeError, "FALLA-2-COT26.*HTTP 522"):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 522"):
                 monitor_actualidad(db, "ticket", NOW)
         self.assertEqual([x["p_registro"]["codigo"] for x in db.ingest],
-                         ["OK-1-COT26"])
+                         [])
         self.assertEqual(db.cursors, [])
 
 
 class SeleccionComercialTests(unittest.TestCase):
     def seleccionar(self, items, regiones, existentes=()):
         from monitor_supabase import seleccionar_versiones_comerciales
-        return seleccionar_versiones_comerciales(items, regiones, existentes)
+        return seleccionar_versiones_comerciales(items, regiones, existentes, datetime(2026,12,14,tzinfo=timezone.utc))
 
     def ficha(self, codigo, region, estado="publicada", cambio="2026-12-13T20:00:00Z"):
         item = compra(codigo, cambio, "2026-11-01T12:00:00Z")
@@ -293,6 +315,15 @@ class SeleccionComercialTests(unittest.TestCase):
         self.assertEqual(set(self.seleccionar([a,b], {5})), {"A"})
         self.assertEqual(set(self.seleccionar([a,b], None)), {"A","B"})
         self.assertEqual(self.seleccionar([a,b], set()), {})
+
+    def test_segundo_llamado_vencido_o_incoherente(self):
+        f=self.ficha("A",13)
+        f["convocatoria"]["estado_convocatoria"]=2
+        f["fechas"]["fecha_cierre_segundo_llamado"]="2026-12-24T17:00:42Z"
+        self.assertIn("A",self.seleccionar([f],{13}))
+        f["fechas"]["fecha_cierre"]="2026-12-13 10:00"
+        self.assertFalse(self.seleccionar([f],{13}))
+        self.assertEqual(self.seleccionar([f],set(),{"A"})["A"][0]["estado_codigo"],"en_revision")
 
     def test_cierre_solo_si_existe(self):
         a, b = self.ficha("A", 5, "cerrada"), self.ficha("B", 14, "cancelada")
