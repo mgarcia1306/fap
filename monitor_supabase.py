@@ -295,6 +295,33 @@ def guardar_oportunidad(db, code, record, digest):
         raise RuntimeError(f"No se confirmó el guardado de {code}")
 
 
+def seleccionar_versiones_comerciales(items, regiones, existentes):
+    """Selección previa a escritura; None representa cobertura nacional.
+
+    Conserva la versión más reciente por código. Ante empate ambiguo,
+    prefiere un estado no publicado para evitar alertas incorrectas.
+    Las fichas existentes reciben actualizaciones aunque pierdan cobertura.
+    """
+    ultimas = {}
+    for item in items:
+        record, digest = normalize(item)
+        code = record["codigo"]
+        anterior = ultimas.get(code)
+        fecha = parse_dt(record["fecha_ultimo_cambio"])
+        prioridad = (fecha, record["estado_codigo"] != "publicada")
+        if anterior is None or prioridad >= anterior[0]:
+            ultimas[code] = (prioridad, record, digest)
+    seleccion = {}
+    for code, (_, record, digest) in ultimas.items():
+        region = record["region_codigo"]
+        if code in existentes or (
+            record["estado_codigo"] == "publicada"
+            and (regiones is None or region in regiones)
+        ):
+            seleccion[code] = (record, digest)
+    return seleccion
+
+
 def guardar_versiones(db, items):
     """Conserva cada versión observada y devuelve la última por código para el resumen."""
     por_codigo = {}
