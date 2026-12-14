@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from email.utils import make_msgid
 
 from matching_alertas import evaluar, productos_coincidentes
-from monitor_supabase import Store, parse_dt
+from monitor_supabase import Store, fecha_chile
 from motor_alertas import candidatos, run
 from perfiles_alertas import aplicar_catalogo, COLUMNAS, URL_RADAR, pagina_clientes, perfil_comercial
 from reporte_alertas import preparar_correo
@@ -79,22 +79,59 @@ def perfiles_piloto():
     return pilotos
 
 
-def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None):
+def clave_ficha(f):
+    return (f["id"],str(f["convocatoria"]),f.get("reapertura_id",0))
+
+
+def listas_para_entrega(db,perfil,compartidas,ahora):
+    # Consultar la cola independientemente de las coincidencias de esta ejecución.
+    claves=set()
+    while True:
+        pagina=db.request("faro_alertas",params=dict(cliente_id="eq."+perfil["id"],
+            estado_entrega="eq.pendiente",disponible_at="lte."+ahora.isoformat(),
+            select="oportunidad_id,convocatoria,reapertura_id",
+            order="oportunidad_id.asc,convocatoria.asc,reapertura_id.asc",limit=200,offset=len(claves)))
+        for f in pagina:
+            claves.add((f["oportunidad_id"],str(f["convocatoria"]),f["reapertura_id"]))
+        if len(pagina)<200:
+            break
+    return [f for f in compartidas if clave_ficha(f) in claves and
+            fecha_chile(f["fecha_cierre"])>ahora and evaluar(perfil,f,f)]
+
+
+def vigentes_en_radar(db,filas):
+    # Contrastar el lote ya preparado con la versión vigente justo antes de SMTP.
+    for i in range(0,len(filas),100):
+        lote=filas[i:i+100]
+        versiones=db.request("faro_candidatos",params={
+            "select":"id,version,convocatoria,reapertura_id,fecha_cierre",
+            "id":"in.("+",".join(str(f["id"]) for f in lote)+")"})
+        if {clave_ficha(f):f["version"] for f in versiones} != {clave_ficha(f):f["version"] for f in lote}:
+            return False
+    return True
+
+
+def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None, programado=False):
     destino = destinatario(correo)
     ahora = datetime.now(timezone.utc)
     lote = make_msgid(domain="gmail.com")
     filas = []
     disponibles = candidatos(db, perfiles=[perfil]) if compartidas is None else compartidas
     for f in disponibles:
-        if (str(f["convocatoria"]) not in ("1","2") or parse_dt(f["fecha_cierre"]) <= ahora
+        if (str(f["convocatoria"]) not in ("1","2") or fecha_chile(f["fecha_cierre"]) <= ahora
                 or not evaluar(perfil, f, f)):
             continue
-        db.request("rpc/faro_encolar","POST",data=dict(p_cliente=perfil["id"],p_id=f["id"],
-            p_llamado=int(f["convocatoria"]),p_version=f["version"],p_plan=perfil["plan"],
-            p_fecha=ahora.isoformat()))
-        reserva = db.request("faro_alertas","PATCH",params=dict(cliente_id="eq."+perfil["id"],
-            oportunidad_id="eq."+str(f["id"]),convocatoria="eq."+str(f["convocatoria"]),
-            estado_entrega="eq.pendiente"), data=dict(estado_entrega="preparada",mensaje_id=lote),
+        if not programado:
+            db.request("rpc/faro_encolar","POST",data=dict(p_cliente=perfil["id"],p_id=f["id"],
+                p_llamado=int(f["convocatoria"]),p_version=f["version"],p_plan=perfil["plan"],
+                p_fecha=ahora.isoformat()))
+        filtros=dict(cliente_id="eq."+perfil["id"],oportunidad_id="eq."+str(f["id"]),
+                     convocatoria="eq."+str(f["convocatoria"]),estado_entrega="eq.pendiente",
+                     reapertura_id="eq."+str(f.get("reapertura_id",0)))
+        if programado:
+            filtros["disponible_at"]="lte."+ahora.isoformat()
+        reserva = db.request("faro_alertas","PATCH",params=filtros,
+            data=dict(estado_entrega="preparada",mensaje_id=lote,resultado_at=ahora.isoformat()),
             prefer="return=representation")
         if reserva:
             filas.append(dict(f,coincidentes=productos_coincidentes(perfil,f)))
@@ -105,12 +142,16 @@ def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None):
             mensaje_id="eq."+lote, estado_entrega="eq."+anterior),
             data=dict(estado_entrega=estado,resultado_at=datetime.now(timezone.utc).isoformat()),
             prefer="return=representation")
-    mensaje = preparar_correo(contacto,filas)
-    mensaje["From"], mensaje["To"], mensaje["Message-ID"] = ORIGEN, destino, lote
-    vigente = perfil_piloto(destino)
-    if vigente != (perfil,contacto) or any(parse_dt(f["fecha_cierre"]) <= datetime.now(timezone.utc) for f in filas):
-        actualizar("preparada","fallida")
-        raise RuntimeError("Cambió la vigencia antes del envío")
+    try:
+        mensaje = preparar_correo(contacto,filas)
+        mensaje["From"], mensaje["To"], mensaje["Message-ID"] = ORIGEN, destino, lote
+        vigente = perfil_piloto(destino)
+        if (vigente != (perfil,contacto) or not vigentes_en_radar(db,filas)
+                or any(fecha_chile(f["fecha_cierre"]) <= datetime.now(timezone.utc) for f in filas)):
+            raise RuntimeError("Cambió la vigencia antes del envío")
+    except Exception:
+        actualizar("preparada","pendiente")
+        raise
     # La reserva incierta persiste aun si el proceso muere durante DATA.
     if len(actualizar("preparada","incierta")) != len(filas):
         raise RuntimeError("Reserva incompleta")
@@ -146,33 +187,39 @@ def confirmar_recepcion(mensaje_id):
 
 
 def ciclo(db, pilotos, modo):
-    if modo not in ("evaluar","entregar","completo"):
+    if modo not in ("evaluar","entregar","completo","programado"):
         raise ValueError("Modo desconocido")
     perfiles = [perfil for perfil,_,_ in pilotos]
     print("Perfiles elegibles",len(perfiles),flush=True)
     if not perfiles:
         return
+    programado = modo=="programado"
+    errores = 0
     if modo != "entregar":
-        # Una única pasada por la unión de regiones y un presupuesto compartido.
-        resumen = run(db, perfiles=perfiles, ejecutar=True, inmediato=True,
-                      ticket=os.environ["CHILECOMPRA_TICKET"])
-        print(json.dumps(resumen), flush=True)
-        if resumen["errores"]:
-            raise SystemExit("Error consultando detalles")
-        if not resumen["coincidencias"] or modo == "evaluar":
+        try:
+            resumen = run(db, perfiles=perfiles, ejecutar=True, inmediato=not programado,
+                          persistir=programado, ticket=os.environ["CHILECOMPRA_TICKET"])
+            print(json.dumps(resumen), flush=True)
+            errores += resumen["errores"]
+        except Exception as exc:
+            print("Fallo de evaluación",type(exc).__name__,flush=True)
+            errores += 1
+        if modo=="evaluar":
+            if errores:
+                raise SystemExit("Error de evaluación")
             return
     compartidas = [f for f in candidatos(db,perfiles=perfiles) if f.get("productos_solicitados")]
-    errores = 0
     for perfil,contacto,correo in pilotos:
         destino = destinatario(correo)
         numero = PERMITIDOS.index(huella_destino(destino))+1
-        if not any(evaluar(perfil,f,f) for f in compartidas):
-            print("Perfil",numero,"sin coincidencias")
+        elegidas = listas_para_entrega(db,perfil,compartidas,datetime.now(timezone.utc)) if programado else compartidas
+        if not any(evaluar(perfil,f,f) for f in elegidas):
+            print("Perfil",numero,"sin entregas disponibles")
             continue
         try:
             with smtplib.SMTP_SSL("smtp.gmail.com",465,context=ssl.create_default_context(),timeout=30) as smtp:
                 smtp.login(ORIGEN,os.environ["SMTP_PASSWORD"])
-                resultado = entregar(db,perfil,contacto,smtp,destino,compartidas)
+                resultado = entregar(db,perfil,contacto,smtp,destino,elegidas,programado)
             print("Perfil",numero,"aceptada" if resultado.startswith("aceptada ") else resultado,flush=True)
             if destino == ORIGEN and resultado.startswith("aceptada "):
                 print("Recepción INBOX",confirmar_recepcion(resultado.split(" ",1)[1]))
@@ -191,4 +238,6 @@ if __name__ == "__main__":
     entregar_solo = os.getenv("SOLO_ENTREGAR") == "1"
     if evaluar_solo and entregar_solo:
         raise SystemExit("Modos incompatibles")
-    ciclo(Store(), perfiles_piloto(), "evaluar" if evaluar_solo else "entregar" if entregar_solo else "completo")
+    modo = "programado" if os.getenv("FARO_PROGRAMADO") == "1" else (
+        "evaluar" if evaluar_solo else "entregar" if entregar_solo else "completo")
+    ciclo(Store(), perfiles_piloto(), modo)

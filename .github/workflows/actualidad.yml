@@ -4,16 +4,12 @@ name: FARO - Monitor de actualidad
 # El cron nativo se desactiva al habilitar el scheduler externo.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/actualidad.yml']
 
 permissions:
   contents: read
 
 jobs:
   reciente:
-    if: github.event_name == 'workflow_dispatch' || (github.run_attempt == 1 && github.event.head_commit.message == 'FARO integrar cobertura comercial y recuperar siete dias por region')
     concurrency:
       group: faro-actualidad
       cancel-in-progress: false

@@ -107,7 +107,9 @@ class EntregaPiloto(unittest.TestCase):
                  fecha_cierre="2099-01-01T15:00:00Z",convocatoria="1",elegible_alerta=True,
                  productos_solicitados=[dict(nombre="servicios de aseo")])
         estado = ["pendiente"]
-        def request(tabla, metodo, params=None, data=None, prefer=None):
+        def request(tabla, metodo="GET", params=None, data=None, prefer=None):
+            if tabla=="faro_candidatos":
+                return [f]
             if tabla.startswith("rpc/"):
                 return True
             if params["estado_entrega"] != "eq."+estado[-1]:
@@ -295,3 +297,51 @@ class PilotoCompartido(unittest.TestCase):
             perfiles.append(perfiles[1])
             with self.assertRaises(ValueError):
                 perfiles_piloto()
+
+class EntregaAutomatica(unittest.TestCase):
+    def test_ubicacion_de_entrega_y_organismo(self):
+        from reporte_alertas import ubicacion
+        f=dict(region_codigo=13, direccion_entrega="Avenida Uno 52, Región de Valparaíso")
+        texto=ubicacion(f)
+        self.assertIn("organismo comprador: Metropolitana",texto)
+        self.assertIn("región de entrega distinta",texto)
+        self.assertIn("Avenida Uno",texto)
+        self.assertIn("por confirmar",ubicacion(dict(f,direccion_entrega="Bodega")))
+        self.assertIn("sin informar",ubicacion(dict(f,direccion_entrega=None)))
+        self.assertNotIn("distinta",ubicacion(dict(f,region_codigo=5)))
+        f.update(codigo="TEST",titulo="Compra",convocatoria="1",fecha_cierre="2030-12-01T13:00:00Z")
+        correo=preparar_correo("Prueba",[f])
+        self.assertIn("Avenida Uno",correo.get_body(preferencelist=("html",)).get_content())
+        hoja=load_workbook(BytesIO(next(correo.iter_attachments()).get_payload(decode=True))).active
+        self.assertIn("Avenida Uno",hoja["M2"].value)
+
+    def test_solo_el_episodio_vigente_y_su_version(self):
+        from entrega_piloto import vigentes_en_radar,listas_para_entrega
+        p=dict(id="demo",regiones=[5],activo=True,terminos=["aseo"])
+        f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2030-12-01T12:00:00Z",
+               region_codigo=5,elegible_alerta=True,version="abc",productos_solicitados=[dict(nombre="aseo")])
+        db=Mock()
+        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8)]
+        self.assertEqual(listas_para_entrega(db,p,[f,dict(f,reapertura_id=0),dict(f,convocatoria="2")],AHORA),[f])
+        self.assertIn("disponible_at",db.request.call_args.kwargs["params"])
+        db.request.return_value=[dict(f,version="otra")]
+        self.assertFalse(vigentes_en_radar(db,[f]))
+        db.request.return_value=[]
+        self.assertFalse(vigentes_en_radar(db,[f]))
+
+    def test_despacha_pendiente_sin_nuevas_coincidencias(self):
+        from entrega_piloto import ciclo,ORIGEN
+        p=dict(id="demo",regiones=[5],activo=True,terminos=["aseo"])
+        f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2099-12-01T12:00:00Z",
+               region_codigo=5,elegible_alerta=True,version="abc",productos_solicitados=[dict(nombre="aseo")])
+        db=Mock()
+        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8)]
+        with patch("entrega_piloto.run",return_value={"errores":0,"coincidencias":0}) as motor, \
+             patch("entrega_piloto.candidatos",return_value=[f]), patch("smtplib.SMTP_SSL"), \
+             patch("entrega_piloto.entregar",return_value="sin oportunidades nuevas") as enviar, \
+             patch.dict("os.environ",{"CHILECOMPRA_TICKET":"x","SMTP_PASSWORD":"y"}):
+            ciclo(db,[(p,"Piloto",ORIGEN)],"programado")
+            self.assertTrue(motor.call_args.kwargs["persistir"])
+            self.assertFalse(motor.call_args.kwargs["inmediato"])
+            enviar.assert_called_once()
+            self.assertEqual(enviar.call_args.args[-2: ],([f],True))

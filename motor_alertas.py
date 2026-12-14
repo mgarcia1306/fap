@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 from urllib.parse import quote
-from monitor_supabase import Store, API_URL, parse_dt
+from monitor_supabase import Store, API_URL, parse_dt, fecha_chile
 from matching_alertas import evaluar, clave_alerta, prioridad
 from perfiles_alertas import cargar_perfiles, proxima_entrega, URL_RADAR
 
@@ -131,7 +131,7 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
                 continue
             disponible = ahora if inmediato else proxima_entrega(perfil["plan"],ahora)
             if ((perfil.get("vence") and disponible >= perfil["vence"])
-                    or disponible >= parse_dt(row["fecha_cierre"])):
+                    or disponible >= fecha_chile(row["fecha_cierre"])):
                 continue
             compatibles.append((perfil,disponible))
             nivel = max(nivel,puntos)
