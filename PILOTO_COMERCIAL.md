@@ -1,10 +1,14 @@
 # Bestia 2 · Compra Ágil
 
-## Operación del piloto desde el 12 de diciembre de 2026
+## Operación del piloto
 
 El formulario de Firebase llama a las funciones de alta y activación en FARO. El alta, el reenvío y los informes usan Gmail SMTP con TLS implícito en el puerto 465. Resend se conserva como respaldo manual del correo de activación original. Una pérdida de confirmación no conmuta de proveedor. La prueba mantiene el bloqueo de alta y envío a terceros hasta autorización expresa. El cliente ficticio se registró y activó el 9 de diciembre. Se confirmó la recepción del informe del 12 de diciembre en INBOX por Message-ID en modo de lectura.
 
-El flujo manual `motor_comercial.yml` funciona sin disparadores por publicación. Con `entrega_piloto` se admite evaluar sin enviar, entregar desde caché sin consumir consultas o ejecutar el ciclo completo para los perfiles autorizados y activos. Si el resultado de SMTP es incierto, revisar la reserva antes de actuar. Una entrega aceptada no se reintenta por falta de confirmación en INBOX.
+El monitor llama a `motor_comercial.yml` en modo programado después de cada ingesta reciente correcta. Se evalúan juntos los dos perfiles ficticios activos. La cola de prueba se habilita a las 09:00 de Chile y se procesa en el primer ciclo correcto a partir de esa hora, incluso si no hay nuevas coincidencias. Se cotejan el perfil, la versión de la compra, el llamado, la reapertura y el cierre antes de transmitir. Una reapertura acreditada por el historial puede originar una alerta nueva. Un cambio de texto por sí solo no la habilita.
+
+El correo y el Excel separan la región compradora de la dirección declarada en `payload.entrega.direccion_entrega`. Se advierten diferencias explícitas y direcciones inciertas. No se geocodifica ni se descarta por dirección. El proveedor debe revisar las bases y los adjuntos.
+
+El flujo también admite ejecución manual. Con `entrega_piloto` se admite evaluar sin enviar, entregar desde caché sin consumir consultas o ejecutar el ciclo completo para los perfiles autorizados y activos. Si el resultado de SMTP es incierto, revisar la reserva antes de actuar. Una entrega aceptada no se reintenta por falta de confirmación en INBOX.
 
 Sin `entrega_piloto`, la opción `enriquecer` permite evaluar perfiles activos y encolar sin transporte de correo. Para la revisión privada de la prueba gratuita, ejecutar localmente `python motor_alertas.py --borradores <directorio_privado>` con las dos credenciales independientes. Se preparan borradores de alertas pendientes desde las 09:00 de Chile, sin destinatario. Los archivos temporales del runner se descartan. Los datos de clientes no se incluyen en artefactos públicos.
 
@@ -14,10 +18,9 @@ El orden de consulta privilegia productos, rubros y señales parciales, alternan
 
 Bestia 2 lee exclusivamente `public.clientes` del proyecto **FARO**
 (`hgffemxgrfpmavwrijwf`) por GET al API REST. Usa la clave primaria
-`rut_empresa` como identificador y pagina por esa clave. Omite correo, teléfono y
-persona de contacto. **radar_faro** (`kqoxbbhazxlnqifzvfzh`) conserva oportunidades,
+`rut_empresa` como identificador y pagina por esa clave. La evaluación general omite correo, teléfono y persona de contacto. El piloto identifica los dos correos mediante huellas y carga el contacto de cada destinatario permitido. **radar_faro** (`kqoxbbhazxlnqifzvfzh`) conserva oportunidades,
 reservas, caché y cola de alertas. La aplicación relaciona ambos proyectos mediante
-el identificador en la cola. El esquema y los permisos de las bases se conservan.
+el identificador en la cola. La cola usa una clave que distingue reaperturas.
 
 La selección requiere estado activo, ambos consentimientos verdaderos y vigencia al
 instante de lectura. Prueba requiere fecha de término. REGIONAL usa el arreglo de regiones
@@ -41,17 +44,7 @@ Con cero perfiles elegibles la ejecución termina antes de leer candidatas.
 Para enriquecer usar --enriquecer y CHILECOMPRA_TICKET. Para registrar coincidencias
 usar --encolar. El flujo manual incluye ambas acciones sólo al marcar enriquecer.
 
-## Antecedentes del registro (30 de noviembre de 2026)
-
-La migración aplicada 20261127021935 en FARO agregó los campos de consentimiento,
-cobertura y flexibilidad, activó RLS y retiró los permisos públicos de clientes.
-La consulta de selección ejecutada bajo service_role devolvió cero filas elegibles.
-El único registro estaba inactivo. El formulario de faro-web/main envía por POST
-a Apps Script. El desarrollo local de develop documenta registrar-cliente,
-activar-cliente y la migración propuesta 20261127_registro_confirmacion_faro.sql.
-El proyecto FARO tenía cero Edge Functions desplegadas y no tenía las RPC de registro
-pendiente y activación. La conexión de ese desarrollo con la tabla queda pendiente de
-despliegue y prueba desde la copia local original. No se probó un alta de cliente real.
+## Borradores privados
 
 Para generar archivos .eml locales utilizar --borradores /directorio/privado y
 opcionalmente --plantilla /ruta/correo_oportunidades.html. Los .eml carecen de
@@ -68,7 +61,7 @@ enriquecimiento. La RPC de reserva serializa por bloqueo transaccional las solic
 y concede hasta cinco en una ventana móvil de 15 minutos entre procesos.
 Los intentos fallidos consumen cupo. Bestia 1 conserva su presupuesto y sus cursores.
 La escritura de detalle verifica versión y fecha bajo bloqueo compartido de fila.
-La cola aplica unicidad por cliente, oportunidad y llamado, y comprueba vigencia
+La cola aplica unicidad por cliente, oportunidad, llamado y reapertura, y comprueba vigencia
 antes de insertar. Prueba queda disponible a las 09:00, Pro a las 09:00 y 17:00,
 Premium inmediatamente (America/Santiago). Se omiten las que cierran antes del turno.
 
@@ -102,22 +95,22 @@ sin llamadas de detalle. Registró 2 alertas y generó un borrador. La repetici�
 confirmó cero consultas y cero inserciones. Se consultó la cola real: 4777-1063-COT26
 (primer llamado) y 4777-1055-COT26 (segundo). El SQL y la prueba local verifican
 también ambos llamados sobre una misma oportunidad. Se conservaron la caché, las
-reservas y las alertas del piloto. El flujo definitivo sólo acepta workflow_dispatch.
+reservas y las alertas del piloto. El flujo original sólo aceptaba workflow_dispatch.
 Las pruebas finales locales suman 54.
 
 La revisión posterior sustituyó ese adaptador y su CSV ficticio en el flujo manual.
 Las 58 pruebas locales incluyen lectura paginada, separación de credenciales, vigencia,
 consentimiento y salida con cero perfiles. La validación SQL en FARO fue de solo lectura.
-Queda pendiente verificar la credencial de clientes desde el runner operativo.
+La ejecución 49203972697 verificó la credencial en el runner con dos perfiles elegibles.
 
 ## Entrega a dos perfiles
 
 Las dos huellas SHA-256 autorizadas en entrega_piloto.py coinciden con las de faro-web. Se descartan alias y terceros. FARO_PILOT_EMAIL y SMTP_USER mantienen el buzón original de FARO. La segunda dirección procede de public.clientes del proyecto FARO y se valida por su huella antes de consultar el perfil completo. La activación, el consentimiento, la prueba vigente y la cobertura son individuales. La ausencia de una segunda alta no bloquea el primer perfil.
 
-En Actions elegir **Piloto comercial manual**, marcar entrega_piloto y seleccionar el modo.
+En Actions elegir **FARO - Piloto comercial**, marcar entrega_piloto y seleccionar el modo.
 
 - **evaluar** consulta una sola vez la unión de las regiones y reserva hasta cinco detalles en total por cada 15 minutos. Persiste la caché y muestra recuentos, sin enviar.
 - **entregar** usa únicamente la caché vigente compartida. Cada cliente recibe un mensaje independiente y un Excel con sus coincidencias.
 - **completo** combina ambas operaciones en ese orden.
 
-La clave única combina cliente, oportunidad y llamado. Solo se reservan alertas pendientes. Se revalida cada destinatario antes de transmitir y se cambia la reserva a incierta antes de DATA. Ante interrupciones, verificar el estado de ese cliente antes de cualquier intervención manual. La aceptación de Gmail queda registrada por separado de la recepción. La comprobación IMAP se limita al mensaje enviado al propio buzón de FARO. El segundo buzón confirma su recepción de manera independiente.
+La clave única combina cliente, oportunidad, llamado y reapertura. Solo se reservan alertas pendientes. Se revalida cada destinatario antes de transmitir y se cambia la reserva a incierta antes de DATA. Ante interrupciones, verificar el estado de ese cliente antes de cualquier intervención manual. La aceptación de Gmail queda registrada por separado de la recepción. La comprobación IMAP se limita al mensaje enviado al propio buzón de FARO. El segundo buzón confirma su recepción de manera independiente.

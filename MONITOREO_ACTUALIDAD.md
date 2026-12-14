@@ -1,36 +1,21 @@
-# FARO: monitoreo de actualidad y recuperación histórica
+# FARO · Actualidad y cobertura regional
 
-**Dos procesos independientes**, una misma tabla de oportunidades.
+Cloudflare invoca `.github/workflows/actualidad.yml` por `workflow_dispatch` aproximadamente cada 15 minutos. El flujo consulta publicaciones y cambios de Compra Ágil v2. Si falla la lectura de FARO o alguna página, o si la base llega a 425.000.000 bytes, el monitor no confirma esa ventana.
 
-- `python monitor_supabase.py --modo actualidad`: consulta la ventana de
-  **90 minutos anteriores a la hora actual**, sin esperar al cursor histórico.
-  Registra su propia sincronización con fuente `compra_agil_v2_reciente`.
-- `python monitor_supabase.py --modo historico`: procesa desde el cursor
-  histórico `compra_agil_v2`, hasta cuatro horas consecutivas por ejecución.
+## Actualidad
 
-Ambos procesos usan el endpoint de cambios de Compra Ágil v2. No confundir
-`fecha_ultimo_cambio` con `fecha_publicacion`: las oportunidades publicadas
-hoy se identifican utilizando explícitamente su fecha de publicación.
+`python monitor_supabase.py --modo actualidad` revisa los últimos 90 minutos. Lee de FARO.public.clientes la unión de coberturas activas con ambos consentimientos e inicio cumplido. La vigencia para enviar se aplica aparte. Una cobertura nacional habilita las 16 regiones. Sin cobertura se mantienen al día las fichas existentes y se omiten altas.
 
-## Protección de datos
+La región es la del organismo comprador en `institucion.region`. Por código se elige la versión más reciente de la ventana. Una contradicción de estado, región, llamado o cierre impide dar de alta la publicación ambigua. Las compras existentes siguen recibiendo cierres y cambios. La fecha de publicación puede ser anterior al piloto.
 
-La función SQL `public.faro_guardar_oportunidad(jsonb,text)`, instalada en
-el proyecto Supabase `radar_faro` mediante la migración
-`faro_ingesta_cronologica_segura`, ejecuta una transacción por oportunidad.
-Rechaza sobrescribir una versión más reciente con una antigua; conserva ambas
-huellas en `cambios_oportunidad`. Sólo `service_role` puede invocarla.
-Los roles anónimos y autenticados no tienen acceso a la función.
+En radar_faro, `faro_guardar_seleccion` valida lotes de hasta 50 bajo bloqueo por código antes de llamar a `faro_guardar_oportunidad`. El cursor `compra_agil_v2_reciente` solo avanza tras confirmar las escrituras y registrar las regiones.
 
-## Ejecución y límites
+## Recuperación y alertas
 
-El flujo `.github/workflows/actualidad.yml` se activa mediante Cloudflare y `workflow_dispatch` cada 15 minutos aproximadamente. Está habilitado desde el 12 de diciembre tras un ciclo controlado. El límite operativo de 425.000.000 bytes detiene la ingesta sin avanzar el cursor. La ventana de 90 minutos no cubre interrupciones más largas. El proceso histórico sigue separado y manual.
+Tras un ciclo reciente correcto, el flujo invoca por separado la recuperación y el piloto comercial. Ambas tareas tienen control de concurrencia propio.
 
-## Testeo
+- `--modo regiones` recupera siete días por región nueva o reactivada, con hasta cuatro ventanas de una hora por ejecución. Comparte las consultas cuando los intervalos coinciden. En `sincronizaciones`, cada `faro_region_N` registra hasta dónde se confirmó y su meta `recuperar_hasta`. El estado pendiente significa cobertura incompleta. Una interrupción mayor a 90 minutos amplía la recuperación hasta el retorno del monitor.
+- `motor_comercial.yml` procesa los perfiles ficticios autorizados y atiende la cola disponible. Ver [piloto comercial](PILOTO_COMERCIAL.md).
+- `--modo historico` conserva su cursor manual independiente `compra_agil_v2`.
 
-`python -m unittest -v test_actualidad.py test_recuperacion_atrasos.py test_horario_faro.py`
-
-Se verificó la función SQL con una compra temporal y sus versiones nueva y
-antigua dentro de una transacción revertida (ROLLBACK), sin dejar datos de prueba.
-
-El workflow no envía correos. Antes de activar alertas, validar consistencia
-de campos y frecuencia real de ejecuciones.
+Las fechas de origen de v2 representan hora local de Chile aunque vengan marcadas como UTC. Los cursores y las marcas de detección sí representan instantes reales.
