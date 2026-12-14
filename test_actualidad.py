@@ -307,5 +307,26 @@ class SeleccionComercialTests(unittest.TestCase):
         self.assertEqual(set(self.seleccionar([c,b,a], {5})), {"A"})
 
 
+class CoberturaActivaTests(unittest.TestCase):
+    def test_union_y_paginacion(self):
+        from perfiles_alertas import cargar_cobertura
+        paginas = iter([[{"rut_empresa":"A","cobertura_tipo":"REGIONAL","cobertura":[5,13]}],
+                        [{"rut_empresa":"B","cobertura_tipo":"REGIONAL","cobertura":[13,14]}], []])
+        self.assertEqual(cargar_cobertura(lambda _: next(paginas)), {5,13,14})
+
+    def test_nacional_y_vacia(self):
+        from perfiles_alertas import cargar_cobertura
+        paginas = iter([[{"rut_empresa":"A","cobertura_tipo":"NACIONAL","cobertura":[]}], []])
+        self.assertIsNone(cargar_cobertura(lambda _: next(paginas)))
+        self.assertEqual(cargar_cobertura(lambda _: []), set())
+
+    def test_error_no_es_cobertura_vacia(self):
+        from perfiles_alertas import cargar_cobertura
+        with self.assertRaises(RuntimeError):
+            cargar_cobertura(lambda _: (_ for _ in ()).throw(RuntimeError("HTTP 503")))
+        with self.assertRaises(ValueError):
+            cargar_cobertura(lambda _: [{"rut_empresa":"A","cobertura_tipo":"REGIONAL","cobertura":[99]}])
+
+
 if __name__=="__main__":
     unittest.main()
