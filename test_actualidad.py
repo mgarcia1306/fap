@@ -277,5 +277,35 @@ class PersistenciaRetryTests(unittest.TestCase):
         self.assertEqual(db.cursors, [])
 
 
+class SeleccionComercialTests(unittest.TestCase):
+    def seleccionar(self, items, regiones, existentes=()):
+        from monitor_supabase import seleccionar_versiones_comerciales
+        return seleccionar_versiones_comerciales(items, regiones, existentes)
+
+    def ficha(self, codigo, region, estado="publicada", cambio="2026-12-13T20:00:00Z"):
+        item = compra(codigo, cambio, "2026-11-01T12:00:00Z")
+        item["institucion"] = {"region": region}
+        item["estado"] = {"codigo": estado}
+        return item
+
+    def test_cobertura_y_reapertura_anterior_al_piloto(self):
+        a, b = self.ficha("A", 5), self.ficha("B", 14)
+        self.assertEqual(set(self.seleccionar([a,b], {5})), {"A"})
+        self.assertEqual(set(self.seleccionar([a,b], None)), {"A","B"})
+        self.assertEqual(self.seleccionar([a,b], set()), {})
+
+    def test_cierre_solo_si_existe(self):
+        a, b = self.ficha("A", 5, "cerrada"), self.ficha("B", 14, "cancelada")
+        self.assertEqual(set(self.seleccionar([a,b], {5}, {"B"})), {"B"})
+
+    def test_ultima_version_y_empate_conservador(self):
+        a = self.ficha("A", 5)
+        b = self.ficha("A", 5, "cerrada")
+        self.assertEqual(self.seleccionar([a,b], {5}), {})
+        self.assertEqual(self.seleccionar([b,a], {5}), {})
+        c = self.ficha("A", 5, cambio="2026-12-13T21:00:00Z")
+        self.assertEqual(set(self.seleccionar([c,b,a], {5})), {"A"})
+
+
 if __name__=="__main__":
     unittest.main()
