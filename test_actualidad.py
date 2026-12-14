@@ -134,6 +134,16 @@ class ActualidadTest(unittest.TestCase):
         preparar_regiones(db,{14},NOW)
         self.assertEqual(db.filas["faro_region_14"]["estado"],"pendiente")
 
+    def test_recuperacion_no_reintroduce_publicacion_tras_cambio_de_region(self):
+        db=FakeDB()
+        preparar_regiones(db,{5},NOW)
+        anterior=compra("A", "2026-11-13T20:00:00Z", "2026-11-13 19:15")
+        nueva=compra("A", "2026-11-13T20:10:00Z", "2026-11-13 19:15")
+        nueva["institucion"]["region"]=14
+        with patch("monitor_supabase.listar",return_value=[anterior,nueva]):
+            recuperar_regiones(db,"ticket",NOW,max_chunks=1)
+        self.assertEqual(db.ingest,[])
+
     def test_ventana_actual_y_cursor_independiente(self):
         db=FakeDB()
         data=[compra("AAA-1-COT26","2026-11-20T19:20:00Z","2026-11-20T19:15:00Z")]

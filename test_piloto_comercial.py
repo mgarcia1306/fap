@@ -329,6 +329,14 @@ class EntregaAutomatica(unittest.TestCase):
         db.request.return_value=[]
         self.assertFalse(vigentes_en_radar(db,[f]))
 
+    def test_entrega_consulta_solo_detalles_vigentes(self):
+        db=Mock()
+        db.request.return_value=[]
+        self.assertEqual(candidatos(db,region=5,solo_cache=True),[])
+        filtros=db.request.call_args.kwargs["params"]
+        self.assertEqual(filtros["productos_solicitados"],"not.is.null")
+        self.assertEqual(filtros["region_codigo"],"eq.5")
+
     def test_despacha_pendiente_sin_nuevas_coincidencias(self):
         from entrega_piloto import ciclo,ORIGEN
         p=dict(id="demo",regiones=[5],activo=True,terminos=["aseo"])

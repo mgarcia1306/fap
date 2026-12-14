@@ -208,7 +208,7 @@ def ciclo(db, pilotos, modo):
             if errores:
                 raise SystemExit("Error de evaluación")
             return
-    compartidas = [f for f in candidatos(db,perfiles=perfiles) if f.get("productos_solicitados")]
+    compartidas = [f for f in candidatos(db,perfiles=perfiles,solo_cache=True) if f.get("productos_solicitados")]
     for perfil,contacto,correo in pilotos:
         destino = destinatario(correo)
         numero = PERMITIDOS.index(huella_destino(destino))+1

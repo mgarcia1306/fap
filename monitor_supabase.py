@@ -432,8 +432,12 @@ def recuperar_regiones(db,ticket,ahora,max_chunks=MAX_CHUNKS_PER_RUN):
         if hasta <= desde or hasta > ahora:
             raise RuntimeError("Límites de recuperación inválidos")
         entradas = listar(ticket,desde-timedelta(seconds=1),hasta)
-        # La recuperación solo recorre los territorios pendientes.
-        items = [x for x in entradas if str((x.get("institucion") or {}).get("region")) in {str(r) for r in grupo}]
+        # Si cambia la región en la misma ventana, conservar también la versión
+        # que salió del grupo para que una publicación anterior no cause un alta.
+        zonas = {str(r) for r in grupo}
+        codigos = {x["codigo"] for x in entradas
+                   if str((x.get("institucion") or {}).get("region")) in zonas}
+        items = [x for x in entradas if x["codigo"] in codigos]
         n = guardar_versiones(db,items,grupo,ahora)
         for r in sorted(grupo):
             f = pendientes[r]

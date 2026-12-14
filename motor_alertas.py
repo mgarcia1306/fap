@@ -61,7 +61,7 @@ def fetch_detail(ticket, codigo):
     with urlopen(req, timeout=35) as response:
         return json.load(response)
 
-def candidatos(db, region=None, perfiles=None):
+def candidatos(db, region=None, perfiles=None, solo_cache=False):
     filtro = None
     if perfiles is not None:
         activos = [perfil for perfil in perfiles if perfil["activo"]]
@@ -78,6 +78,8 @@ def candidatos(db, region=None, perfiles=None):
     ultimo = 0
     while True:
         params = {"select":"*", "id":f"gt.{ultimo}", "order":"id.asc", "limit":200}
+        if solo_cache:
+            params["productos_solicitados"] = "not.is.null"
         if filtro:
             params["region_codigo"] = filtro
         page = db.request("faro_candidatos", params=params)
