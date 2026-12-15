@@ -4,6 +4,9 @@ on:
   push:
     paths:
       - chilecompra.py
+      - monitor_supabase.py
+      - test_actualidad.py
+      - test_paginacion.py
       - motor_alertas.py
       - entrega_piloto.py
       - matching_alertas.py

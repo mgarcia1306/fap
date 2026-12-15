@@ -190,6 +190,19 @@ class ActualidadTest(unittest.TestCase):
             self.assertEqual(leer.call_args_list[0].args[1],hasta-timedelta(minutes=20))
         self.assertEqual(db.cursors[-1][0],NOW)
 
+    def test_reanudacion_no_abre_dos_listados_para_ocho_segundos(self):
+        db=FakeDB()
+        anterior=NOW-timedelta(minutes=20,seconds=8)
+        db.cursors=[(anterior,0,RECENT_CURSOR)]
+        with patch("monitor_supabase.listar",return_value=[]) as leer:
+            monitor_actualidad(db,"ticket",NOW)
+        self.assertEqual(leer.call_count,2)
+        primero,ultimo=[llamada.args for llamada in leer.call_args_list]
+        self.assertEqual(primero[1],anterior-timedelta(minutes=20))
+        self.assertEqual(ultimo[1],primero[2]-timedelta(seconds=1))
+        self.assertEqual(ultimo[2],NOW)
+        self.assertEqual(db.cursors[-1][0],NOW)
+
     def test_429_en_cambios_no_confirma_publicacion_ni_cursor(self):
         from chilecompra import PausaAPI
         db=FakeDB()

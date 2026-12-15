@@ -531,6 +531,9 @@ def monitor_actualidad(db,ticket,now):
     escritos = 0
     primera = True
     while True:
+        # Absorber el resto del reloj del runner sin abrir otro par de listados.
+        if now-hasta < MIN_SPLIT_WINDOW:
+            hasta = now
         items = listar(ticket,desde,hasta)
         with etapa("persistencia"):
             n = guardar_versiones(db,items,regiones,now)
