@@ -428,3 +428,45 @@ class HorariosDinamicos(unittest.TestCase):
             motor.assert_not_called()
             cache.assert_called_once_with(db,perfiles=[p],solo_cache=True)
             smtp.assert_not_called()
+
+    def test_entrega_una_vez_a_la_una_y_reintento_sin_duplicado(self):
+        from entrega_piloto import ciclo,ORIGEN
+        class Reloj(datetime):
+            instante = datetime(2026,12,15,0,59,tzinfo=CHILE)
+            @classmethod
+            def now(cls,tz=None):
+                return cls.instante.astimezone(tz)
+        perfil = dict(id="demo",activo=True,plan="prueba",regiones=[5],
+                      terminos=["aseo"],horarios=PILOTO)
+        ficha = dict(id=1,version="abc",codigo="FICTICIA",titulo="Aseo",region_codigo=5,
+                     fecha_cierre="2026-12-15T02:00:00Z",convocatoria="1",elegible_alerta=True,
+                     productos_solicitados=[dict(nombre="servicios de aseo")])
+        alerta = dict(oportunidad_id=1,convocatoria=1,reapertura_id=0,
+                      disponible_at="2026-12-15T04:00:00Z",estado_entrega="pendiente")
+        def request(tabla,method="GET",params=None,data=None,prefer=None):
+            if tabla=="faro_candidatos":
+                return [ficha]
+            self.assertEqual(tabla,"faro_alertas")
+            if params["estado_entrega"]!="eq."+alerta["estado_entrega"]:
+                return []
+            if method=="PATCH":
+                if data["estado_entrega"]=="preparada":
+                    self.assertTrue(params["disponible_at"].startswith("lte."))
+                alerta.update(data)
+            return [alerta.copy()]
+        db=Mock()
+        db.request.side_effect=request
+        pilotos=[(perfil,"Piloto",ORIGEN)]
+        with patch("entrega_piloto.datetime",Reloj),patch("entrega_piloto.run") as motor, \
+             patch("entrega_piloto.perfil_piloto",return_value=(perfil,"Piloto")), \
+             patch("entrega_piloto.confirmar_recepcion",return_value="simulada"), \
+             patch.dict("os.environ",{"SMTP_PASSWORD":"simulada"}),patch("smtplib.SMTP_SSL") as smtp:
+            ciclo(db,pilotos,"cola")
+            smtp.assert_not_called()
+            Reloj.instante+=timedelta(minutes=1)
+            ciclo(db,pilotos,"cola")
+            Reloj.instante+=timedelta(minutes=20)
+            ciclo(db,pilotos,"cola")
+            motor.assert_not_called()
+            self.assertEqual(alerta["estado_entrega"],"aceptada")
+            smtp.return_value.__enter__.return_value.send_message.assert_called_once()

@@ -2,9 +2,6 @@ name: FARO - Piloto comercial
 on:
   # Barrido de la cola sin monitor ni consultas a ChileCompra.
   # El turno real se lee de FARO. Los barridos adicionales cubren retrasos nocturnos.
-  push:
-    branches: [main]
-    paths: ['.github/workflows/motor_comercial.yml']
   schedule:
     - cron: '0 * * * *'
       timezone: America/Santiago
@@ -50,7 +47,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   piloto:
-    if: github.event_name != 'push' || (github.run_attempt == 1 && github.event.head_commit.message == 'Aplicar los turnos dinámicos de FARO y verificar la cola nocturna del piloto')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -75,17 +71,17 @@ jobs:
           python motor_alertas.py --borradores "$RUNNER_TEMP/correos" "${args[@]}"
 
       - name: Piloto con caché compartida y entregas individuales
-        if: ${{ inputs.entrega_piloto || inputs.programado || (github.event_name == 'schedule' || github.event_name == 'push') }}
+        if: ${{ inputs.entrega_piloto || inputs.programado || github.event_name == 'schedule' }}
         env:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           FARO_PILOT_EMAIL: ${{ secrets.FARO_PILOT_EMAIL }}
-          FARO_SOLO_COLA: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && '1' || '0' }}
+          FARO_SOLO_COLA: ${{ github.event_name == 'schedule' && '1' || '0' }}
           FARO_PROGRAMADO: ${{ inputs.programado && '1' || '0' }}
           SOLO_EVALUAR: ${{ inputs.modo_piloto == 'evaluar' && '1' || '0' }}
           SOLO_ENTREGAR: ${{ inputs.modo_piloto == 'entregar' && '1' || '0' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          CHILECOMPRA_TICKET: ${{ github.event_name == 'workflow_dispatch' && secrets.CHILECOMPRA_TICKET || '' }}
+          CHILECOMPRA_TICKET: ${{ github.event_name != 'schedule' && secrets.CHILECOMPRA_TICKET || '' }}
         run: python entrega_piloto.py
