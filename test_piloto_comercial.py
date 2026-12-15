@@ -1,18 +1,22 @@
 from unittest.mock import Mock,patch
 import unittest
-from datetime import datetime,timezone
+from datetime import datetime,timezone,time,timedelta
 from perfiles_alertas import perfil_comercial, pagina_clientes, HOST_CLIENTES
 from io import BytesIO
 from openpyxl import load_workbook
 from motor_alertas import run,candidatos
-from perfiles_alertas import cargar_perfiles,proxima_entrega
+from perfiles_alertas import cargar_perfiles,proxima_entrega,cargar_planes,CHILE
 from reporte_alertas import preparar_correo
 from test_motor_alertas import FakeDB,response
 
 AHORA=datetime(2026,11,30,14,tzinfo=timezone.utc)
 
+PLANES = {"prueba":(time(9),), "pro":(time(9),time(17)), "premium":None}
+PILOTO = (time(1),time(9),time(17))
+
+
 def ficha(**cambios):
-    base=dict(rut_empresa="FICTICIA",plan="premium",estado="activo",acepta_terminos=True,
+    base=dict(rut_empresa="FICTICIA",horarios_entrega=None,plan="premium",estado="activo",acepta_terminos=True,
               acepta_alertas=True,fecha_inicio="2026-11-27T10:00:00Z",fecha_fin=None,
               cobertura_tipo="REGIONAL",cobertura=[14],productos_estrella=["cemento"],
               rubros_macro=[],exclusiones=["usado"])
@@ -28,7 +32,7 @@ class Piloto(unittest.TestCase):
                 fechas={"fecha_cierre":"2030-12-01T12:00:00Z","fecha_ultimo_cambio":"2026-11-29T12:00:00Z"})
             r["payload"]["productos_solicitados"]=[{"codigo_producto":"30111601","nombre":"Cemento"}]
             return r
-        perfiles=[perfil_comercial(ficha(rubros_macro=["3011"]),AHORA)]
+        perfiles=[perfil_comercial(ficha(rubros_macro=["3011"]),AHORA,PLANES)]
         args=dict(perfiles=perfiles,persistir=True,ejecutar=True,ticket="simulado",fetch=detalle,
                   ahora=datetime(2026,11,30,14,tzinfo=timezone.utc))
         self.assertEqual(run(db,**args)["encoladas"],1)
@@ -44,14 +48,14 @@ class Piloto(unittest.TestCase):
         self.assertIsNone(correo["To"])
     def test_planes(self):
         ahora=datetime(2026,11,30,15,tzinfo=timezone.utc)
-        self.assertEqual(proxima_entrega("pro",ahora).hour,17)
-        self.assertEqual(proxima_entrega("prueba",ahora).day,1)
-        self.assertEqual(proxima_entrega("premium",ahora),ahora)
+        self.assertEqual(proxima_entrega(dict(horarios=PLANES["pro"]),ahora).hour,17)
+        self.assertEqual(proxima_entrega(dict(horarios=PLANES["prueba"]),ahora).day,1)
+        self.assertEqual(proxima_entrega(dict(horarios=PLANES["premium"]),ahora),ahora)
 
 class PerfilesFormulario(unittest.TestCase):
     def test_formulario_actual(self):
         from matching_alertas import evaluar
-        p=perfil_comercial(ficha(monto_max=300000),AHORA)
+        p=perfil_comercial(ficha(monto_max=300000),AHORA,PLANES)
         self.assertEqual((p["id"],p["plan"],p["regiones"]),("FICTICIA","premium",[14]))
         o=dict(region_codigo=14,elegible_alerta=True,monto=240000,moneda="CLP")
         d=dict(productos_solicitados=[dict(nombre="Cemento Portland")])
@@ -74,11 +78,11 @@ class PerfilesFormulario(unittest.TestCase):
                         dict(cobertura=[]),dict(fecha_inicio="2026-12-01T00:00:00Z"),
                         dict(fecha_fin=AHORA.isoformat()),dict(plan="gratuito")):
             with self.subTest(valores=valores):
-                self.assertIsNone(perfil_comercial(ficha(**valores),AHORA))
-        self.assertEqual(perfil_comercial(ficha(cobertura_tipo="NACIONAL",cobertura=[]),AHORA)["regiones"],[])
+                self.assertIsNone(perfil_comercial(ficha(**valores),AHORA,PLANES))
+        self.assertEqual(perfil_comercial(ficha(cobertura_tipo="NACIONAL",cobertura=[]),AHORA,PLANES)["regiones"],[])
     def test_paginacion_y_campos(self):
         leer=Mock(side_effect=[[ficha()],[ficha(rut_empresa="OTRA")],[]])
-        self.assertEqual([p["id"] for p in cargar_perfiles(leer,AHORA)],["FICTICIA","OTRA"])
+        self.assertEqual([p["id"] for p in cargar_perfiles(leer,AHORA,PLANES)],["FICTICIA","OTRA"])
         self.assertEqual(leer.call_args_list[1].args[0]["rut_empresa"],"gt.FICTICIA")
         self.assertNotIn("correo",leer.call_args.args[0]["select"])
     def test_origen_y_claves_separadas(self):
@@ -157,7 +161,7 @@ class DestinatarioExclusivo(unittest.TestCase):
 class PrioridadComercial(unittest.TestCase):
     def test_prioridad_antes_de_reservar_y_estado_real(self):
         p=perfil_comercial(ficha(productos_estrella=["guantes de nitrilo"],
-                          rubros_macro=["insumos médicos"],monto_max=50000),AHORA)
+                          rubros_macro=["insumos médicos"],monto_max=50000),AHORA,PLANES)
         db=FakeDB()
         leer=db.request
         def consulta(tabla,*args,**kwargs):
@@ -186,7 +190,7 @@ class PrioridadComercial(unittest.TestCase):
         from motor_alertas import vigente
         from matching_alertas import evaluar
         p=perfil_comercial(ficha(productos_estrella=["jeringas"],rubros_macro=["42"],
-                          exclusiones=["veterinaria"]),AHORA)
+                          exclusiones=["veterinaria"]),AHORA,PLANES)
         f=dict(elegible_alerta=True,region_codigo=14,convocatoria="1",titulo="insumos médicos")
         self.assertFalse(vigente({"estado":{"codigo":"cancelada"}},f))
         self.assertFalse(evaluar(p,f,{"productos_solicitados":[{"nombre":"Jeringa veterinaria"}]}))
@@ -197,7 +201,7 @@ class PrioridadComercial(unittest.TestCase):
         from perfiles_alertas import aplicar_catalogo
         from matching_alertas import evaluar
         p=perfil_comercial(ficha(productos_estrella=["jeringas","guantes de látex"],
-                            rubros_macro=["Insumos médicos"]),AHORA)
+                            rubros_macro=["Insumos médicos"]),AHORA,PLANES)
         with patch("perfiles_alertas.catalogo_faro",return_value={"insumos medicos":{"421322","421425"}}):
             aplicar_catalogo(p)
         f=dict(elegible_alerta=True,region_codigo=14,titulo="Jeringa")
@@ -289,7 +293,7 @@ class PilotoCompartido(unittest.TestCase):
                 return [dict(correo=p["correo"]) for p in perfiles]
             self.assertNotEqual(params["correo"],"eq.ajeno@example.test")
             return [p for p in perfiles if params["correo"]=="eq."+p["correo"]]
-        with patch("entrega_piloto.PERMITIDOS",lista),patch("entrega_piloto.pagina_clientes",side_effect=leer), \
+        with patch("entrega_piloto.cargar_planes",return_value=PLANES), patch("entrega_piloto.PERMITIDOS",lista),patch("entrega_piloto.pagina_clientes",side_effect=leer), \
                 patch.dict("os.environ",{"FARO_PILOT_EMAIL":ORIGEN}):
             self.assertEqual(len(perfiles_piloto()),1)
             perfiles[1]["estado"]="activo"
@@ -317,13 +321,13 @@ class EntregaAutomatica(unittest.TestCase):
 
     def test_solo_el_episodio_vigente_y_su_version(self):
         from entrega_piloto import vigentes_en_radar,listas_para_entrega
-        p=dict(id="demo",regiones=[5],activo=True,terminos=["aseo"])
+        p=dict(id="demo",regiones=[5],activo=True,terminos=["aseo"],plan="prueba",horarios=PILOTO)
         f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2030-12-01T12:00:00Z",
                region_codigo=5,elegible_alerta=True,version="abc",productos_solicitados=[dict(nombre="aseo")])
         db=Mock()
-        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8)]
+        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,disponible_at="2026-11-30T12:00:00Z")]
         self.assertEqual(listas_para_entrega(db,p,[f,dict(f,reapertura_id=0),dict(f,convocatoria="2")],AHORA),[f])
-        self.assertIn("disponible_at",db.request.call_args.kwargs["params"])
+        self.assertIn("disponible_at",db.request.call_args.kwargs["params"]["select"])
         db.request.return_value=[dict(f,version="otra")]
         self.assertFalse(vigentes_en_radar(db,[f]))
         db.request.return_value=[]
@@ -339,11 +343,11 @@ class EntregaAutomatica(unittest.TestCase):
 
     def test_despacha_pendiente_sin_nuevas_coincidencias(self):
         from entrega_piloto import ciclo,ORIGEN
-        p=dict(id="demo",regiones=[5],activo=True,terminos=["aseo"])
+        p=dict(id="demo",regiones=[5],activo=True,terminos=["aseo"],plan="prueba",horarios=PILOTO)
         f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2099-12-01T12:00:00Z",
                region_codigo=5,elegible_alerta=True,version="abc",productos_solicitados=[dict(nombre="aseo")])
         db=Mock()
-        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8)]
+        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,disponible_at="2026-11-30T12:00:00Z")]
         with patch("entrega_piloto.run",return_value={"errores":0,"coincidencias":0}) as motor, \
              patch("entrega_piloto.candidatos",return_value=[f]), patch("smtplib.SMTP_SSL"), \
              patch("entrega_piloto.entregar",return_value="sin oportunidades nuevas") as enviar, \
@@ -353,3 +357,74 @@ class EntregaAutomatica(unittest.TestCase):
             self.assertFalse(motor.call_args.kwargs["inmediato"])
             enviar.assert_called_once()
             self.assertEqual(enviar.call_args.args[-2: ],([f],True))
+
+
+class HorariosDinamicos(unittest.TestCase):
+    def test_lectura_dinamica_y_preferencia_individual(self):
+        filas=[dict(codigo="gratuito",inmediato=False,horarios_entrega=["10:15:00"]),
+               dict(codigo="premium",inmediato=True,horarios_entrega=None)]
+        with patch("perfiles_alertas.pagina_clientes",return_value=filas) as leer:
+            planes=cargar_planes()
+            self.assertEqual(leer.call_args.kwargs["tabla"],"planes")
+            cliente=ficha(plan="gratuito",fecha_fin="2030-01-01T00:00:00Z")
+            self.assertEqual(perfil_comercial(cliente,AHORA,planes)["horarios"],(time(10,15),))
+            cliente["horarios_entrega"]=["17:00:00","01:00:00","09:00:00"]
+            self.assertEqual(perfil_comercial(cliente,AHORA,planes)["horarios"],PILOTO)
+            self.assertIsNone(perfil_comercial(ficha(),AHORA,planes)["horarios"])
+            filas[0]["horarios_entrega"]=["11:15:00"]
+            self.assertEqual(cargar_planes()["prueba"],(time(11,15),))
+
+    def test_sin_configuracion_no_se_inventa_un_turno(self):
+        with patch("perfiles_alertas.pagina_clientes",return_value=[]), self.assertRaises(ValueError):
+            cargar_planes()
+        for invalido in ([],["09:00","09:00"],["25:00"],["02:00:02"],["01:00+01:00"]):
+            with self.subTest(invalido=invalido), self.assertRaises(ValueError):
+                perfil_comercial(ficha(horarios_entrega=invalido),AHORA,PLANES)
+
+    def test_tres_turnos_incluyendo_fin_de_semana_verano_e_invierno(self):
+        for mes,utc in ((12,4),(7,5)):
+            inicio=datetime(2026,mes,5,0,50,tzinfo=CHILE)
+            p=dict(horarios=PILOTO)
+            turno=proxima_entrega(p,inicio)
+            self.assertEqual(turno.astimezone(timezone.utc).hour,utc)
+            for hora in (1,9,17):
+                self.assertEqual(turno.hour,hora)
+                self.assertEqual(proxima_entrega(p,turno),turno)
+                turno=proxima_entrega(p,turno+timedelta(seconds=1))
+            self.assertEqual((turno.day,turno.hour),(6,1))
+        inicio=datetime(2026,9,5,23,59,tzinfo=CHILE)
+        self.assertEqual(proxima_entrega(p,inicio).astimezone(timezone.utc),
+                         datetime(2026,9,6,4,tzinfo=timezone.utc))
+
+    def test_reprogramacion_condicional_y_cierre(self):
+        from entrega_piloto import listas_para_entrega
+        p=dict(id="demo",plan="prueba",activo=True,horarios=PILOTO,regiones=[5],terminos=["aseo"])
+        f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2026-12-01T03:00:00Z",
+               region_codigo=5,elegible_alerta=True,productos_solicitados=[dict(nombre="aseo")])
+        antes=datetime(2026,11,30,22,tzinfo=CHILE)
+        cola=dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,disponible_at="2026-12-01T12:00:00Z")
+        db=Mock()
+        db.request.side_effect=[[cola],[cola]]
+        self.assertEqual(listas_para_entrega(db,p,[f],antes),[])
+        cambio=db.request.call_args
+        self.assertEqual(cambio.args,("faro_alertas","PATCH"))
+        self.assertEqual(cambio.kwargs["params"]["estado_entrega"],"eq.pendiente")
+        self.assertEqual(cambio.kwargs["params"]["disponible_at"],"eq."+cola["disponible_at"])
+        self.assertEqual(cambio.kwargs["data"],dict(disponible_at="2026-12-01T01:00:00-03:00"))
+        db.request.side_effect=[[cola]]
+        self.assertFalse(listas_para_entrega(db,p,[dict(f,fecha_cierre="2026-12-01T01:00:00Z")],antes))
+        self.assertEqual(db.request.call_count,3)
+        db.request.side_effect=[[dict(cola,disponible_at="2026-12-01T04:00:00Z")]]
+        self.assertEqual(listas_para_entrega(db,p,[f],datetime(2026,12,1,1,12,tzinfo=CHILE)),[f])
+
+    def test_madrugada_solo_cola_sin_ingesta_ni_detalle(self):
+        from entrega_piloto import ciclo,ORIGEN
+        p=dict(id="demo",plan="prueba",activo=True,horarios=PILOTO,regiones=[5],terminos=["aseo"])
+        db=Mock()
+        db.request.return_value=[]
+        with patch("entrega_piloto.run") as motor,patch("entrega_piloto.candidatos",return_value=[]) as cache, \
+             patch("smtplib.SMTP_SSL") as smtp:
+            ciclo(db,[(p,"Prueba",ORIGEN)],"cola")
+            motor.assert_not_called()
+            cache.assert_called_once_with(db,perfiles=[p],solo_cache=True)
+            smtp.assert_not_called()

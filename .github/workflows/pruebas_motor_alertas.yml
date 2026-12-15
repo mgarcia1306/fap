@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - motor_alertas.py
+      - entrega_piloto.py
       - matching_alertas.py
       - perfiles_alertas.py
       - reporte_alertas.py

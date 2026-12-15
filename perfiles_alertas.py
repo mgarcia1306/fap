@@ -12,21 +12,54 @@ from zoneinfo import ZoneInfo
 from matching_alertas import normalizar
 
 CHILE = ZoneInfo("America/Santiago")
-def proxima_entrega(plan, ahora):
+
+def horas_validas(valores):
+    if not isinstance(valores,list) or not valores:
+        raise ValueError("Horario vacío o inválido en FARO")
+    horas = tuple(sorted(time.fromisoformat(v) for v in valores))
+    if len(set(horas))!=len(horas) or any(t.tzinfo or t.second or t.microsecond for t in horas):
+        raise ValueError("Cada horario debe indicar un minuto local único")
+    return horas
+
+
+def cargar_planes():
+    filas = pagina_clientes(dict(select="codigo,inmediato,horarios_entrega"), tabla="planes")
+    planes = {}
+    for fila in filas:
+        codigo = fila["codigo"]
+        if codigo not in ("gratuito","pro","premium"):
+            continue
+        plan = "prueba" if codigo=="gratuito" else codigo
+        inmediato = fila["inmediato"]
+        horarios = fila["horarios_entrega"]
+        if plan in planes or type(inmediato) is not bool or inmediato != (horarios is None):
+            raise ValueError("Configuración de plan ambigua")
+        planes[plan] = None if inmediato else horas_validas(horarios)
+    if not planes:
+        raise ValueError("No se recibieron planes de FARO")
+    return planes
+
+
+def proxima_entrega(perfil, ahora):
+    if ahora.tzinfo is None:
+        raise ValueError("La fecha de cálculo requiere zona horaria")
     local = ahora.astimezone(CHILE)
-    if plan == "premium":
+    horas = perfil["horarios"]
+    if horas is None:
         return local
-    horas = {"prueba":[9], "pro":[9,17]}[plan]
     for dias in (0,1):
         for hora in horas:
-            fecha = datetime.combine(local.date()+timedelta(days=dias),time(hora),CHILE)
-            if fecha >= local:
-                return fecha
+            fecha = datetime.combine(local.date()+timedelta(days=dias),hora,CHILE)
+            # Comparar instantes reales al repetirse una hora en otoño.
+            utc = fecha.astimezone(timezone.utc)
+            if utc >= ahora.astimezone(timezone.utc):
+                return utc.astimezone(CHILE)
+    raise ValueError("No se encontró turno diario")
 
 HOST_CLIENTES = "hgffemxgrfpmavwrijwf.supabase.co"
 URL_RADAR = "https://kqoxbbhazxlnqifzvfzh.supabase.co"
 COLUMNAS = ("rut_empresa,estado,plan,fecha_inicio,fecha_fin,acepta_terminos,acepta_alertas,"
-            "cobertura_tipo,cobertura,rubros_macro,productos_estrella,exclusiones,monto_min,monto_max")
+            "cobertura_tipo,cobertura,rubros_macro,productos_estrella,exclusiones,monto_min,monto_max,horarios_entrega")
 
 
 @lru_cache(maxsize=1)
@@ -51,7 +84,7 @@ def aplicar_catalogo(perfil):
     return perfil
 
 
-def perfil_comercial(fila, ahora):
+def perfil_comercial(fila, ahora, planes):
     if (normalizar(fila.get("estado")) != "activo" or fila.get("acepta_alertas") is not True
             or fila.get("acepta_terminos") is not True):
         return None
@@ -83,14 +116,19 @@ def perfil_comercial(fila, ahora):
     terminos = [v for v in productos if v not in codigos]
     if not (codigos or terminos):
         return None
-    return dict(id=fila["rut_empresa"],activo=True,plan=plan,regiones=regiones,
+    base = planes[plan]
+    personalizada = fila["horarios_entrega"]
+    horarios = base if personalizada is None else horas_validas(personalizada)
+    return dict(id=fila["rut_empresa"],activo=True,plan=plan,regiones=regiones,horarios=horarios,
                 unspsc=codigos,terminos=terminos,rubros=[v for v in rubros if v not in codigos],
                 codigos_producto=[v for v in productos if v in codigos],
                 codigos_rubro=[v for v in rubros if v in codigos],excluir=fila.get("exclusiones") or [],
                 monto_min=fila.get("monto_min"),monto_max=fila.get("monto_max"),vence=vence)
 
 
-def pagina_clientes(params):
+def pagina_clientes(params, *, tabla="clientes"):
+    if tabla not in ("clientes","planes"):
+        raise ValueError("Tabla de FARO no permitida")
     clave = os.environ.get("FARO_CLIENTES_SECRET_KEY")
     if not clave or clave == os.environ.get("SUPABASE_SECRET_KEY"):
         raise RuntimeError("Se requiere una credencial independiente de FARO para leer clientes")
@@ -99,16 +137,18 @@ def pagina_clientes(params):
         headers["Authorization"] = "Bearer "+clave
     conn = HTTPSConnection(HOST_CLIENTES,timeout=30)
     try:
-        conn.request("GET","/rest/v1/clientes?"+urlencode(params),headers=headers)
+        conn.request("GET",f"/rest/v1/{tabla}?"+urlencode(params),headers=headers)
         respuesta = conn.getresponse()
         if respuesta.status != 200:
-            raise RuntimeError(f"Lectura de FARO.public.clientes fallida (HTTP {respuesta.status})")
+            raise RuntimeError(f"Lectura de FARO.public.{tabla} fallida (HTTP {respuesta.status})")
         return json.load(respuesta)
     finally:
         conn.close()
 
 
-def cargar_perfiles(consultar=pagina_clientes, ahora=None):
+def cargar_perfiles(consultar=pagina_clientes, ahora=None, planes=None):
+    if planes is None:
+        planes = cargar_planes()
     ahora = ahora or datetime.now(timezone.utc)
     params = dict(select=COLUMNAS,estado="ilike.activo",acepta_terminos="is.true",
                   acepta_alertas="is.true",order="rut_empresa.asc",limit=200,
@@ -119,7 +159,7 @@ def cargar_perfiles(consultar=pagina_clientes, ahora=None):
         if not pagina:
             return perfiles
         for fila in pagina:
-            perfil = perfil_comercial(fila,ahora)
+            perfil = perfil_comercial(fila,ahora,planes)
             if perfil:
                 perfiles.append(aplicar_catalogo(perfil))
         params["rut_empresa"] = "gt."+pagina[-1]["rut_empresa"]

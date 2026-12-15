@@ -118,6 +118,7 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
         return result
     presupuesto_agotado = False
     filas = candidatos(db, region, perfiles)
+    turnos = {p["id"]: ahora if inmediato else proxima_entrega(p,ahora) for p in perfiles or []}
     grupos = defaultdict(list)
     por_fila = {}
     for row in filas:
@@ -131,7 +132,7 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
             puntos = prioridad(perfil,row)
             if puntos < 0:
                 continue
-            disponible = ahora if inmediato else proxima_entrega(perfil["plan"],ahora)
+            disponible = turnos[perfil["id"]]
             if ((perfil.get("vence") and disponible >= perfil["vence"])
                     or disponible >= fecha_chile(row["fecha_cierre"])):
                 continue

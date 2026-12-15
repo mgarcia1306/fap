@@ -10,7 +10,7 @@ from email.utils import make_msgid
 from matching_alertas import evaluar, productos_coincidentes
 from monitor_supabase import Store, fecha_chile
 from motor_alertas import candidatos, run
-from perfiles_alertas import aplicar_catalogo, COLUMNAS, URL_RADAR, pagina_clientes, perfil_comercial
+from perfiles_alertas import aplicar_catalogo, COLUMNAS, URL_RADAR, pagina_clientes, perfil_comercial, cargar_planes, proxima_entrega, CHILE
 from reporte_alertas import preparar_correo
 
 DESTINO_SHA256 = "a746f66b525d9f5180b2760834811a83ca17a11d7fc7a5c994b2e76decbbc78f"
@@ -32,7 +32,7 @@ def destinatario(correo=None):
     return correo
 
 
-def perfil_piloto(correo=None):
+def perfil_piloto(correo=None, planes=None):
     destino = destinatario(correo)
     filas = pagina_clientes(dict(select=COLUMNAS+",contacto,correo,nombre_empresa",
                                  correo="eq."+destino, limit=2))
@@ -40,7 +40,10 @@ def perfil_piloto(correo=None):
         return None
     if len(filas) != 1 or filas[0]["correo"] != destino:
         raise ValueError("Perfil de prueba ambiguo")
-    perfil = perfil_comercial(filas[0], datetime.now(timezone.utc))
+    # Releer también el horario del plan en la comprobación previa a SMTP.
+    if planes is None:
+        planes = cargar_planes()
+    perfil = perfil_comercial(filas[0], datetime.now(timezone.utc), planes)
     if not perfil or perfil["plan"] != "prueba":
         return None
     if destino == ORIGEN and (filas[0]["nombre_empresa"] != EMPRESA or set(perfil["regiones"]) != {5,13}):
@@ -67,11 +70,12 @@ def perfiles_piloto():
         if len(pagina) < params["limit"]:
             break
         params["offset"] += len(pagina)
+    planes = cargar_planes()
     pilotos = []
     for huella in PERMITIDOS:
         if huella in destinos:
             destino = destinos[huella]
-            datos = perfil_piloto(destino)
+            datos = perfil_piloto(destino,planes)
             if datos:
                 pilotos.append((*datos,destino))
     if len({p["id"] for p,_,_ in pilotos}) != len(pilotos):
@@ -85,18 +89,48 @@ def clave_ficha(f):
 
 def listas_para_entrega(db,perfil,compartidas,ahora):
     # Consultar la cola independientemente de las coincidencias de esta ejecución.
-    claves=set()
+    pendientes = []
     while True:
-        pagina=db.request("faro_alertas",params=dict(cliente_id="eq."+perfil["id"],
-            estado_entrega="eq.pendiente",disponible_at="lte."+ahora.isoformat(),
-            select="oportunidad_id,convocatoria,reapertura_id",
-            order="oportunidad_id.asc,convocatoria.asc,reapertura_id.asc",limit=200,offset=len(claves)))
-        for f in pagina:
-            claves.add((f["oportunidad_id"],str(f["convocatoria"]),f["reapertura_id"]))
+        pagina = db.request("faro_alertas",params=dict(cliente_id="eq."+perfil["id"],
+            estado_entrega="eq.pendiente",plan="eq."+perfil["plan"],
+            select="oportunidad_id,convocatoria,reapertura_id,disponible_at",
+            order="oportunidad_id.asc,convocatoria.asc,reapertura_id.asc",limit=200,offset=len(pendientes)))
+        pendientes.extend(pagina)
         if len(pagina)<200:
             break
-    return [f for f in compartidas if clave_ficha(f) in claves and
-            fecha_chile(f["fecha_cierre"])>ahora and evaluar(perfil,f,f)]
+    siguiente = proxima_entrega(perfil,ahora)
+    fichas = {clave_ficha(f):f for f in compartidas}
+    elegidas = []
+    revisadas = cambios = 0
+    for alerta in pendientes:
+        clave = alerta["oportunidad_id"],str(alerta["convocatoria"]),alerta["reapertura_id"]
+        f = fichas.get(clave)
+        if not f or fecha_chile(f["fecha_cierre"]) <= ahora or not evaluar(perfil,f,f):
+            continue
+        fecha = datetime.fromisoformat(alerta["disponible_at"].replace("Z","+00:00"))
+        # No trasladar al día siguiente una entrega debida de un turno válido.
+        vigente = perfil["horarios"] is None or fecha.astimezone(CHILE).time() in perfil["horarios"]
+        objetivo = fecha if fecha <= ahora and vigente else siguiente
+        if (objetivo >= fecha_chile(f["fecha_cierre"]) or
+                (perfil.get("vence") and objetivo >= perfil["vence"])):
+            continue
+        revisadas += 1
+        if fecha != objetivo:
+            # Solo mover una reserva todavía pendiente que nadie haya modificado.
+            filtros = dict(cliente_id="eq."+perfil["id"],plan="eq."+perfil["plan"],
+                           oportunidad_id="eq."+str(clave[0]),convocatoria="eq."+clave[1],
+                           reapertura_id="eq."+str(clave[2]),estado_entrega="eq.pendiente",
+                           disponible_at="eq."+alerta["disponible_at"])
+            filas = db.request("faro_alertas","PATCH",params=filtros,
+                data=dict(disponible_at=objetivo.isoformat()),prefer="return=representation")
+            if len(filas)!=1:
+                raise RuntimeError("La reserva cambió al reprogramar")
+            cambios += 1
+        if objetivo <= ahora:
+            elegidas.append(f)
+    print("Turno Chile",siguiente.isoformat(),"elegibles",revisadas,
+          "reprogramadas",cambios,"disponibles",len(elegidas),flush=True)
+    return elegidas
 
 
 def vigentes_en_radar(db,filas):
@@ -187,15 +221,15 @@ def confirmar_recepcion(mensaje_id):
 
 
 def ciclo(db, pilotos, modo):
-    if modo not in ("evaluar","entregar","completo","programado"):
+    if modo not in ("evaluar","entregar","completo","programado","cola"):
         raise ValueError("Modo desconocido")
     perfiles = [perfil for perfil,_,_ in pilotos]
     print("Perfiles elegibles",len(perfiles),flush=True)
     if not perfiles:
         return
-    programado = modo=="programado"
+    programado = modo in ("programado","cola")
     errores = 0
-    if modo != "entregar":
+    if modo not in ("entregar","cola"):
         try:
             resumen = run(db, perfiles=perfiles, ejecutar=True, inmediato=not programado,
                           persistir=programado, ticket=os.environ["CHILECOMPRA_TICKET"])
@@ -238,6 +272,8 @@ if __name__ == "__main__":
     entregar_solo = os.getenv("SOLO_ENTREGAR") == "1"
     if evaluar_solo and entregar_solo:
         raise SystemExit("Modos incompatibles")
-    modo = "programado" if os.getenv("FARO_PROGRAMADO") == "1" else (
+    modo = "cola" if os.getenv("FARO_SOLO_COLA") == "1" else (
+        "programado" if os.getenv("FARO_PROGRAMADO") == "1" else
         "evaluar" if evaluar_solo else "entregar" if entregar_solo else "completo")
+    print("Modo comercial",modo,flush=True)
     ciclo(Store(), perfiles_piloto(), modo)

@@ -4,15 +4,30 @@
 
 El formulario de Firebase llama a las funciones de alta y activación en FARO. El alta, el reenvío y los informes usan Gmail SMTP con TLS implícito en el puerto 465. Resend se conserva como respaldo manual del correo de activación original. Una pérdida de confirmación no conmuta de proveedor. La prueba mantiene el bloqueo de alta y envío a terceros hasta autorización expresa. El cliente ficticio se registró y activó el 9 de diciembre. Se confirmó la recepción del informe del 12 de diciembre en INBOX por Message-ID en modo de lectura.
 
-El monitor llama a `motor_comercial.yml` en modo programado después de cada ingesta reciente correcta. Se evalúan juntos los dos perfiles ficticios activos. La cola de prueba se habilita a las 09:00 de Chile y se procesa en el primer ciclo correcto a partir de esa hora, incluso si no hay nuevas coincidencias. Se cotejan el perfil, la versión de la compra, el llamado, la reapertura y el cierre antes de transmitir. Una reapertura acreditada por el historial puede originar una alerta nueva. Un cambio de texto por sí solo no la habilita.
+El monitor llama a `motor_comercial.yml` en modo programado después de cada ingesta reciente correcta. Se evalúan juntos los dos perfiles ficticios activos. Las alertas se entregan en el primer ciclo correcto desde su turno, incluso si no hay coincidencias nuevas. Se cotejan el perfil, la versión de la compra, el llamado, la reapertura y el cierre antes de transmitir. Una reapertura acreditada por el historial puede originar una alerta nueva. Un cambio de texto por sí solo no la habilita.
 
 El correo y el Excel separan la región compradora de la dirección declarada en `payload.entrega.direccion_entrega`. Se advierten diferencias explícitas y direcciones inciertas. No se geocodifica ni se descarta por dirección. El proveedor debe revisar las bases y los adjuntos.
 
 El flujo también admite ejecución manual. Con `entrega_piloto` se admite evaluar sin enviar, entregar desde caché sin consumir consultas o ejecutar el ciclo completo para los perfiles autorizados y activos. Si el resultado de SMTP es incierto, revisar la reserva antes de actuar. Una entrega aceptada no se reintenta por falta de confirmación en INBOX.
 
-Sin `entrega_piloto`, la opción `enriquecer` permite evaluar perfiles activos y encolar sin transporte de correo. Para la revisión privada de la prueba gratuita, ejecutar localmente `python motor_alertas.py --borradores <directorio_privado>` con las dos credenciales independientes. Se preparan borradores de alertas pendientes desde las 09:00 de Chile, sin destinatario. Los archivos temporales del runner se descartan. Los datos de clientes no se incluyen en artefactos públicos.
+Sin `entrega_piloto`, la opción `enriquecer` permite evaluar perfiles activos y encolar sin transporte de correo. Para la revisión privada de la prueba gratuita, ejecutar localmente `python motor_alertas.py --borradores <directorio_privado>` con las dos credenciales independientes. Se preparan borradores sin destinatario para alertas pendientes que ya alcanzaron su turno. Los archivos temporales del runner se descartan. Los datos de clientes no se incluyen en artefactos públicos.
 
 El orden de consulta privilegia productos, rubros y señales parciales, alternando regiones a igualdad de prioridad. El presupuesto compartido es de cinco consultas por 15 minutos. Se comprueban vigencia, exclusiones, monto y cobertura antes de reservar. Las compras sin señal en el título o sin cupo quedan pendientes. Las categorías del catálogo de faro-web están fijadas por commit y SHA-256. Para un rubro reconocido y un producto textual se exige coincidencia de ambos en una misma línea. Los informes identifican la línea pertinente y advierten cuando existen otros productos.
+
+## Horarios de entrega
+
+La migración `20261215054708_faro_planes_horarios_entrega` se aplica exclusivamente en FARO. Su SQL está en [faro_planes.sql](supabase/sql/faro_planes.sql). Bestia 2 lee `public.planes` en cada ejecución. El arreglo opcional `public.clientes.horarios_entrega` reemplaza los horarios del plan solo para ese cliente. NULL vuelve a heredar el plan. Se usan horas locales diarias, sin duplicados y con precisión de minutos. La aplicación detiene la entrega si no puede validar la configuración.
+
+| Configuración | Horarios de Chile, todos los días |
+|---|---|
+| Gratuito (prueba) | 09:00 |
+| Pro | 09:00 y 17:00 |
+| Premium | Inmediato |
+| Dos perfiles ficticios autorizados | 01:00, 09:00 y 17:00 |
+
+El cron de `motor_comercial.yml` revisa la cola a cada hora en America/Santiago, con dos revisiones adicionales a la 01:20 y 01:40. No activa Bestia 1 ni solicita detalles. Reutiliza la caché vigente y comparte el bloqueo de concurrencia del piloto. El monitor sigue evaluando y despachando en sus ciclos habituales. GitHub puede demorar el inicio de un trabajo. Si un turno ya venció y sigue siendo válido, la siguiente revisión lo atiende sin aplazarlo.
+
+El modo programado recalcula las reservas pendientes elegibles y modifica únicamente las que cambien de turno. Comprueba cliente, plan, oportunidad, llamado, reapertura, estado y hora anterior antes de actualizar. Si la oportunidad cierra o el perfil vence para el turno, se omite. Una aceptación o una entrega incierta nunca vuelve a pendiente por un cambio de hora. El cambio de horarios no autoriza destinatarios nuevos.
 
 ## Fuente operativa de perfiles
 
@@ -62,8 +77,7 @@ y concede hasta cinco en una ventana móvil de 15 minutos entre procesos.
 Los intentos fallidos consumen cupo. Bestia 1 conserva su presupuesto y sus cursores.
 La escritura de detalle verifica versión y fecha bajo bloqueo compartido de fila.
 La cola aplica unicidad por cliente, oportunidad, llamado y reapertura, y comprueba vigencia
-antes de insertar. Prueba queda disponible a las 09:00, Pro a las 09:00 y 17:00,
-Premium inmediatamente (America/Santiago). Se omiten las que cierran antes del turno.
+antes de insertar. Se omiten las compras que cierran antes del turno o en el instante de entrega.
 
 ## Historial del piloto anterior a la corrección de fuente
 
