@@ -7,6 +7,7 @@ import json
 import os
 import random
 import re
+from chilecompra import consultar, obtener_json, etapa, metricas, registro, PausaAPI
 from perfiles_alertas import cargar_cobertura, URL_RADAR
 import time
 from datetime import datetime, timedelta, timezone
@@ -71,19 +72,20 @@ def parse_dt(value):
 def http_json(url, method="GET", headers=None, body=None):
     payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
     request = Request(url, data=payload, headers=headers or {}, method=method)
-    for attempt in range(MAX_ATTEMPTS):
+    # La confirmación perdida de un turno no debe producir otra reserva.
+    intentos = 1 if url.endswith("/rpc/faro_api_tomar") else MAX_ATTEMPTS
+    for attempt in range(intentos):
         try:
             with urlopen(request, timeout=35) as response:
                 raw = response.read()
                 return json.loads(raw) if raw else None
         except HTTPError as exc:
-            if exc.code not in (429, 500, 502, 503, 504, 522) or attempt == MAX_ATTEMPTS - 1:
-                detail = exc.read(250).decode("utf-8", errors="replace")
-                raise RuntimeError(f"HTTP {exc.code} en {url.split('?')[0]}: {detail}") from exc
+            if exc.code not in (429, 500, 502, 503, 504, 522) or attempt == intentos - 1:
+                raise RuntimeError(f"HTTP {exc.code} en Supabase") from None
             retry_after = exc.headers.get("Retry-After", "")
             delay = int(retry_after) if retry_after.isdigit() else 2 ** attempt * 5
         except (TimeoutError, URLError) as exc:
-            if attempt == MAX_ATTEMPTS - 1:
+            if attempt == intentos - 1:
                 raise RuntimeError("Agotados reintentos de conexión") from exc
             delay = 2 ** attempt * 5
         time.sleep(min(delay, 90) + random.random())
@@ -136,6 +138,10 @@ class TooManyPagesError(RuntimeError):
     """La API anuncia más páginas de las que aceptamos por solicitud."""
 
 
+def pagina_api(ticket, url, recurso):
+    return consultar(Store(),recurso,lambda: obtener_json(url,ticket))
+
+
 def _fetch_pages(ticket, since, until, filter_mode="cambios"):
     """Descarga todas las páginas de un subintervalo o falla sin datos parciales."""
     all_items = []
@@ -150,8 +156,8 @@ def _fetch_pages(ticket, since, until, filter_mode="cambios"):
     params = {**period, "tamano_pagina": 50, "ordenar_por": order}
     for page in range(1, MAX_PAGES + 1):
         params["numero_pagina"] = page
-        response = http_json(API_URL + "?" + urlencode(params),
-                             headers={"ticket": ticket, "Accept": "application/json"})
+        response = pagina_api(ticket, API_URL + "?" + urlencode(params), filter_mode)
+        metricas["paginas"] += 1
         if not isinstance(response, dict) or response.get("success") != "OK":
             raise RuntimeError("Respuesta de ChileCompra inválida o sin éxito")
         payload = response.get("payload")
@@ -186,6 +192,7 @@ def fetch_changes(ticket, since, until, depth=0, filter_mode="cambios"):
                 f"Intervalo {iso(since)} → {iso(until)} sigue saturado "
                 f"tras {depth} divisiones; no se avanza cursor"
             ) from exc
+        metricas["subdivisiones"] += 1
         midpoint = since + span / 2
         # Los parámetros API se serializan en segundos: evitamos mitades
         # que colapsen en la misma marca temporal.
@@ -370,7 +377,11 @@ def guardar_versiones(db, items, regiones, ahora):
 
 def listar(ticket, desde, hasta):
     a,b = map(api_wallclock_chile_as_utc,(desde,hasta))
-    return fetch_publications(ticket,a,b) + fetch_changes(ticket,a,b)
+    with etapa("publicaciones"):
+        publicaciones = fetch_publications(ticket,a,b)
+    with etapa("cambios"):
+        cambios = fetch_changes(ticket,a,b)
+    return publicaciones+cambios
 
 
 def synchronize_window(db,ticket,since,until):
@@ -502,10 +513,18 @@ def recover_backlog(db, ticket, now, max_chunks=MAX_CHUNKS_PER_RUN,
 
 def monitor_actualidad(db,ticket,now):
     regiones = cargar_cobertura(ahora=now)
-    items = listar(ticket,now-RECENT_LOOKBACK,now)
-    escritos = guardar_versiones(db,items,regiones,now)
-    preparar_regiones(db,regiones,now)
-    db.save_cursor(now,escritos,fuente=RECENT_CURSOR)
+    previo = db.cursor(RECENT_CURSOR)
+    if previo and previo>now:
+        raise RuntimeError("Cursor reciente en el futuro")
+    desde = now - RECENT_LOOKBACK
+    if previo and previo.astimezone(CHILE_TZ).utcoffset()==now.astimezone(CHILE_TZ).utcoffset():
+        desde = max(desde,previo-OVERLAP)
+    registro("ventana",desde=iso(desde),hasta=iso(now),minutos=round((now-desde).total_seconds()/60,2))
+    items = listar(ticket,desde,now)
+    with etapa("persistencia"):
+        escritos = guardar_versiones(db,items,regiones,now)
+        preparar_regiones(db,regiones,now)
+        db.save_cursor(now,escritos,fuente=RECENT_CURSOR)
     return escritos
 
 
@@ -524,13 +543,22 @@ def main():
     db = Store()
     if db.request("rpc/faro_margen_ingesta", "POST", data={}) is not True:
         raise RuntimeError("FARO pausado por espacio. No se consultó la API ni se avanzó el cursor.")
-    if args.modo == "actualidad":
-        monitor_actualidad(db, ticket, now)
-    elif args.modo == "regiones":
-        recuperar_regiones(db,ticket,now)
-    else:
-        deadline = time.monotonic() + MAX_RUNTIME_SECONDS
-        recover_backlog(db, ticket, now, deadline=deadline)
+    completo = False
+    try:
+        with etapa(args.modo):
+            if args.modo == "actualidad":
+                monitor_actualidad(db, ticket, now)
+            elif args.modo == "regiones":
+                recuperar_regiones(db,ticket,now)
+            else:
+                deadline = time.monotonic() + MAX_RUNTIME_SECONDS
+                recover_backlog(db, ticket, now, deadline=deadline)
+        completo = True
+    except PausaAPI:
+        print("Ventana aplazada. Se conserva el último cursor confirmado.", flush=True)
+    if args.modo=="actualidad" and os.getenv("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as salida:
+            print("confirmada="+str(completo).lower(),file=salida)
 
 
 if __name__ == "__main__":

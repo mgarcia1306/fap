@@ -17,8 +17,10 @@ class FakeDB:
                                  convocatoria=self.llamado,elegible_alerta=True,region_codigo=14,
                                  productos_solicitados=cache.get("productos_solicitados")))
             return rows
-        if table=="rpc/faro_reservar":
-            return True
+        if table=="rpc/faro_api_tomar":
+            return {"turno":"prueba"}
+        if table=="rpc/faro_api_cerrar":
+            return {"esperar":120,"hasta":"2026-12-15T20:02:00Z"}
         if table=="rpc/faro_guardar_detalle":
             self.saved.append(dict(data["p_detalle"],oportunidad_id=data["p_id"]))
             return True
@@ -92,6 +94,37 @@ class MotorTest(unittest.TestCase):
         for valor in (None, {}, {"id_orden_compra": 0}, {"id_orden_compra": "pendiente"}):
             item["payload"]["orden_compra"] = valor
             self.assertIsNone(detalle_minimo(item, "A")["id_orden_compra"])
+
+
+class DetallesLimitados(unittest.TestCase):
+    def test_429_en_detalle_consume_un_cupo_y_preserva_cache(self):
+        from unittest.mock import Mock,patch
+        from urllib.error import HTTPError
+        db=FakeDB()
+        db.saved=[dict(oportunidad_id=2,productos_solicitados=[{"nombre":"Cemento"}])]
+        fetch=Mock(side_effect=HTTPError("test",429,"",{},None))
+        with patch("chilecompra.esperar") as pausa:
+            r=run(db,ejecutar=True,ticket="test",fetch=fetch)
+            pausa.assert_not_called()
+        self.assertEqual((r["cache"],r["consultas"],r["aplazadas"],r["errores"]),(1,1,1,0))
+        fetch.assert_called_once()
+
+    def test_sin_cupo_no_se_solicita_detalle(self):
+        from unittest.mock import Mock
+        db=FakeDB()
+        antes=db.request
+        def consulta(tabla,*a,**kwargs):
+            if tabla=="rpc/faro_api_tomar":
+                return {"motivo":"sin_reserva"}
+            if tabla=="faro_cupos_detalle":
+                return [{"libres":0}]
+            return antes(tabla,*a,**kwargs)
+        db.request=consulta
+        fetch=Mock()
+        r=run(db,ejecutar=True,ticket="test",fetch=fetch)
+        self.assertEqual(r["consultas"],0)
+        fetch.assert_not_called()
+
 
 if __name__=="__main__":
     unittest.main()

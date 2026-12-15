@@ -1,5 +1,6 @@
 """Envíos independientes para los dos buzones de prueba, con una evaluación común."""
 import hashlib
+from chilecompra import etapa, metricas, registro
 import json
 import os
 import smtplib
@@ -196,6 +197,8 @@ def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None, programa
         raise
     if len(actualizar("incierta","aceptada")) != len(filas):
         raise RuntimeError("Conciliar aceptación SMTP")
+    metricas["alertas_aceptadas"] += len(filas)
+    metricas["mensajes_aceptados"] += 1
     return "aceptada " + lote
 
 
@@ -229,9 +232,11 @@ def ciclo(db, pilotos, modo):
         return
     programado = modo in ("programado","cola")
     errores = 0
+    resumen = {}
     if modo not in ("entregar","cola"):
         try:
-            resumen = run(db, perfiles=perfiles, ejecutar=True, inmediato=not programado,
+            with etapa("evaluacion"):
+                resumen = run(db, perfiles=perfiles, ejecutar=True, inmediato=not programado,
                           persistir=programado, ticket=os.environ["CHILECOMPRA_TICKET"])
             print(json.dumps(resumen), flush=True)
             errores += resumen["errores"]
@@ -242,15 +247,30 @@ def ciclo(db, pilotos, modo):
             if errores:
                 raise SystemExit("Error de evaluación")
             return
-    compartidas = [f for f in candidatos(db,perfiles=perfiles,solo_cache=True) if f.get("productos_solicitados")]
+    base = metricas.copy()
+    with etapa("entregas"):
+        errores += despachar(db,pilotos,perfiles,programado)
+    aceptadas = metricas["alertas_aceptadas"] - base["alertas_aceptadas"]
+    estado = ("fallo" if errores else "parcial" if resumen.get("aplazadas") else "correcto")
+    registro("comercial",estado=estado,encoladas=resumen.get("encoladas",0),
+             alertas_aceptadas=aceptadas,mensajes_aceptados=metricas["mensajes_aceptados"]-base["mensajes_aceptados"],
+             errores=errores)
+    if errores:
+        raise SystemExit("Hay entregas o evaluaciones que requieren revisión")
+
+
+def despachar(db,pilotos,perfiles,programado):
+    errores = 0
+    with etapa("cache_entrega"):
+        compartidas = [f for f in candidatos(db,perfiles=perfiles,solo_cache=True) if f.get("productos_solicitados")]
     for perfil,contacto,correo in pilotos:
         destino = destinatario(correo)
         numero = PERMITIDOS.index(huella_destino(destino))+1
-        elegidas = listas_para_entrega(db,perfil,compartidas,datetime.now(timezone.utc)) if programado else compartidas
-        if not any(evaluar(perfil,f,f) for f in elegidas):
-            print("Perfil",numero,"sin entregas disponibles")
-            continue
         try:
+            elegidas = listas_para_entrega(db,perfil,compartidas,datetime.now(timezone.utc)) if programado else compartidas
+            if not any(evaluar(perfil,f,f) for f in elegidas):
+                print("Perfil",numero,"sin entregas disponibles")
+                continue
             with smtplib.SMTP_SSL("smtp.gmail.com",465,context=ssl.create_default_context(),timeout=30) as smtp:
                 smtp.login(ORIGEN,os.environ["SMTP_PASSWORD"])
                 resultado = entregar(db,perfil,contacto,smtp,destino,elegidas,programado)
@@ -261,8 +281,7 @@ def ciclo(db, pilotos, modo):
             # No imprimir respuestas SMTP con direcciones ni reenviar una entrega incierta.
             print("Revisar reserva del perfil",numero,type(exc).__name__,flush=True)
             errores += 1
-    if errores:
-        raise SystemExit("Hay entregas que requieren revisión")
+    return errores
 
 
 if __name__ == "__main__":
@@ -276,4 +295,7 @@ if __name__ == "__main__":
         "programado" if os.getenv("FARO_PROGRAMADO") == "1" else
         "evaluar" if evaluar_solo else "entregar" if entregar_solo else "completo")
     print("Modo comercial",modo,flush=True)
-    ciclo(Store(), perfiles_piloto(), modo)
+    with etapa("perfiles"):
+        pilotos = perfiles_piloto()
+    with etapa("bestia_2"):
+        ciclo(Store(), pilotos, modo)

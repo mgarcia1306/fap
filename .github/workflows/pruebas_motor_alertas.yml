@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - chilecompra.py
       - motor_alertas.py
       - entrega_piloto.py
       - matching_alertas.py
@@ -28,4 +29,4 @@ jobs:
       - name: Pruebas sin credenciales ni API
         run: |
           python -m pip install openpyxl==3.1.5
-          python -m unittest discover -v
+          python -m unittest discover -b -v

@@ -144,6 +144,43 @@ class ActualidadTest(unittest.TestCase):
             recuperar_regiones(db,"ticket",NOW,max_chunks=1)
         self.assertEqual(db.ingest,[])
 
+    def test_cursor_mas_solapamiento_para_ambas_fuentes(self):
+        db=FakeDB()
+        db.cursors=[(NOW-timedelta(minutes=15),0,RECENT_CURSOR)]
+        with patch("monitor_supabase.fetch_publications",return_value=[]) as pub, \
+             patch("monitor_supabase.fetch_changes",return_value=[]) as cambios:
+            monitor_actualidad(db,"ticket",NOW)
+        self.assertEqual(pub.call_args,cambios.call_args)
+        self.assertEqual(pub.call_args.args[1],api_wallclock_chile_as_utc(NOW-timedelta(minutes=35)))
+        self.assertEqual(db.cursors[-1][0],NOW)
+
+    def test_brecha_larga_recuperacion_regional_y_cursor_futuro(self):
+        db=FakeDB()
+        inicio=NOW-timedelta(hours=4)
+        preparar_regiones(db,{5,13},inicio)
+        for fila in db.filas.values():
+            fila.update(estado="correcto",ultimo_cambio_procesado_at=iso(inicio))
+        db.cursors=[(inicio,0,RECENT_CURSOR)]
+        with patch("monitor_supabase.listar",return_value=[]) as leer:
+            monitor_actualidad(db,"ticket",NOW)
+            leer.assert_called_once_with("ticket",NOW-RECENT_LOOKBACK,NOW)
+        for fila in db.filas.values():
+            self.assertEqual(fila["estado"],"pendiente")
+            self.assertEqual(fila["ultimo_cambio_procesado_at"],iso(inicio))
+            self.assertEqual(fila["recuperar_hasta"],iso(NOW))
+        with patch("monitor_supabase.listar") as leer,self.assertRaises(RuntimeError):
+            monitor_actualidad(db,"ticket",NOW-timedelta(minutes=1))
+        leer.assert_not_called()
+
+    def test_429_en_cambios_no_confirma_publicacion_ni_cursor(self):
+        from chilecompra import PausaAPI
+        db=FakeDB()
+        dato=compra("NOT-1", "2026-11-20T19:30:00Z","2026-11-20 19:00")
+        with patch("monitor_supabase.fetch_publications",return_value=[dato]), \
+             patch("monitor_supabase.fetch_changes",side_effect=PausaAPI("pausa")),self.assertRaises(PausaAPI):
+            monitor_actualidad(db,"ticket",NOW)
+        self.assertFalse(db.cursors or db.ingest or db.filas)
+
     def test_ventana_actual_y_cursor_independiente(self):
         db=FakeDB()
         data=[compra("AAA-1-COT26","2026-11-20T19:20:00Z","2026-11-20T19:15:00Z")]

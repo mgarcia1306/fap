@@ -2,7 +2,7 @@
 import json
 import os
 from datetime import datetime
-from urllib.error import HTTPError
+from chilecompra import consultar, etapa, SinReserva, PausaAPI
 from monitor_supabase import Store, CHILE_TZ
 from motor_alertas import fetch_detail
 
@@ -45,9 +45,10 @@ def run(db, ticket, fetch=fetch_detail):
     if len(rows) != 1:
         return "candidato_ausente"
     row = rows[0]
-    if not db.request("rpc/faro_reservar_retencion", "POST", data={"p_id":row["id"]}):
+    try:
+        response = consultar(db,"retencion",lambda:fetch(ticket,CODIGO),reserva={"p_id":row["id"]})
+    except SinReserva:
         return "reserva_denegada"
-    response = fetch(ticket, CODIGO)
     if not comparar(row["datos_originales"], response, datetime.now(CHILE_TZ)):
         p = response.get("payload") or {}
         if not isinstance(p, dict):
@@ -66,10 +67,10 @@ if __name__ == "__main__":
     if os.environ.get("SUPABASE_URL","").rstrip("/") != URL:
         raise SystemExit("Proyecto incorrecto")
     try:
-        resultado = run(Store(), os.environ["CHILECOMPRA_TICKET"])
-    except HTTPError as exc:
-        print(json.dumps({"http_status":exc.code,"retry_after":exc.headers.get("Retry-After") if exc.headers else None}))
-        resultado = "error_HTTPError"
+        with etapa("verificacion_retencion"):
+            resultado = run(Store(), os.environ["CHILECOMPRA_TICKET"])
+    except PausaAPI:
+        resultado = "verificacion_aplazada"
     except Exception as exc:
         resultado = "error_" + type(exc).__name__
     print(json.dumps({"codigo":CODIGO,"resultado":resultado}))

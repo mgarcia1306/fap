@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   reciente:
+    outputs:
+      confirmada: ${{ steps.ingesta.outputs.confirmada }}
     concurrency:
       group: faro-actualidad
       cancel-in-progress: false
@@ -23,7 +25,7 @@ jobs:
       - name: Validar código y pruebas
         run: |
           python -m py_compile monitor_supabase.py
-          python -m unittest -v test_actualidad.py test_horario_faro.py test_paginacion.py
+          python -m unittest -b -v test_actualidad.py test_horario_faro.py test_paginacion.py
       - name: Verificar credenciales
         env:
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
@@ -35,6 +37,7 @@ jobs:
           test -n "$CHILECOMPRA_TICKET"
           test -n "$SUPABASE_SECRET_KEY"
       - name: Consultar cambios recientes
+        id: ingesta
         env:
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
           FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
@@ -45,7 +48,8 @@ jobs:
         run: python monitor_supabase.py --modo actualidad
 
   regiones:
-    needs: reciente
+    needs: [reciente, comercial]
+    if: ${{ !cancelled() && needs.reciente.outputs.confirmada == 'true' }}
     concurrency:
       group: faro-retrospectiva
       cancel-in-progress: false
@@ -68,9 +72,11 @@ jobs:
 
   comercial:
     needs: reciente
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/motor_comercial.yml
     with:
       programado: true
+      solo_cola: ${{ needs.reciente.result != 'success' || needs.reciente.outputs.confirmada != 'true' }}
     secrets:
       FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
       CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}

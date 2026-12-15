@@ -470,3 +470,46 @@ class HorariosDinamicos(unittest.TestCase):
             motor.assert_not_called()
             self.assertEqual(alerta["estado_entrega"],"aceptada")
             smtp.return_value.__enter__.return_value.send_message.assert_called_once()
+
+    def test_429_de_detalle_no_bloquea_smtp_programado(self):
+        from entrega_piloto import ciclo,ORIGEN
+        from urllib.error import HTTPError
+        from io import StringIO
+        perfil=dict(id="demo",activo=True,plan="prueba",regiones=[5],terminos=["aseo"],horarios=PILOTO)
+        vigente=dict(id=1,version="abc",codigo="FICTICIA",titulo="Aseo",region_codigo=5,
+                     fecha_cierre="2099-12-15T02:00:00Z",convocatoria="1",elegible_alerta=True,
+                     productos_solicitados=[dict(nombre="servicios de aseo")])
+        pendiente=dict(vigente,id=2,codigo="OTRA",productos_solicitados=None)
+        alerta=dict(oportunidad_id=1,convocatoria=1,reapertura_id=0,
+                    disponible_at="2026-01-01T04:00:00Z",estado_entrega="pendiente")
+        def consulta(tabla,method="GET",params=None,data=None,prefer=None):
+            if tabla=="faro_candidatos":
+                return [vigente,pendiente] if params["id"].startswith("gt.") else [vigente]
+            if tabla=="rpc/faro_encolar":
+                return False
+            if tabla=="rpc/faro_api_tomar":
+                self.assertEqual(data["p_id"],2)
+                return {"turno":"prueba"}
+            if tabla=="rpc/faro_api_cerrar":
+                self.assertEqual(data["p_estado"],429)
+                return {"esperar":120,"hasta":"luego"}
+            self.assertEqual(tabla,"faro_alertas")
+            self.assertEqual(params["estado_entrega"],"eq."+alerta["estado_entrega"])
+            if data:
+                alerta.update(data)
+            return [alerta.copy()]
+        db=Mock()
+        db.request.side_effect=consulta
+        fallo=HTTPError("test",429,"",{"Retry-After":"dato_privado"},None)
+        with patch("motor_alertas.obtener_json",side_effect=fallo) as pedir, \
+             patch("entrega_piloto.perfil_piloto",return_value=(perfil,"Piloto")), \
+             patch("entrega_piloto.confirmar_recepcion",return_value="simulada"), \
+             patch.dict("os.environ",{"CHILECOMPRA_TICKET":"dato_privado","SMTP_PASSWORD":"simulada"}), \
+             patch("smtplib.SMTP_SSL") as smtp,patch("sys.stdout",new_callable=StringIO) as salida:
+            ciclo(db,[(perfil,"Piloto",ORIGEN)],"programado")
+            pedir.assert_called_once()
+            smtp.return_value.__enter__.return_value.send_message.assert_called_once()
+            self.assertEqual(alerta["estado_entrega"],"aceptada")
+            self.assertIn('"estado": "parcial"',salida.getvalue())
+            self.assertIn('"alertas_aceptadas": 1',salida.getvalue())
+            self.assertNotIn("dato_privado",salida.getvalue())

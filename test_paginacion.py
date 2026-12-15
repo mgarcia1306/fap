@@ -37,27 +37,27 @@ class PaginationTests(unittest.TestCase):
         ])
 
     def test_paginas_completas_se_descargan_sin_subdivision(self):
-        def response(url, headers):
+        def response(ticket, url, recurso):
             page = int(parse_qs(urlsplit(url).query)["numero_pagina"][0])
             return {"success": "OK", "payload": {
                 "items": [{"codigo": str(page)}],
                 "paginacion": {"total_paginas": 3},
             }}
-        with patch("monitor_supabase.http_json", side_effect=response) as http:
+        with patch("monitor_supabase.pagina_api", side_effect=response) as http:
             items = _fetch_pages("ticket", START, END)
         self.assertEqual([x["codigo"] for x in items], ["1", "2", "3"])
         self.assertEqual(http.call_count, 3)
 
     def test_publicaciones_usa_filtro_publicado_y_orden_publicacion(self):
         requests = []
-        def response(url, headers):
+        def response(ticket, url, recurso):
             query = parse_qs(urlsplit(url).query)
             requests.append(query)
             return {"success": "OK", "payload": {
                 "items": [{"codigo": "PUB-1-COT26"}],
                 "paginacion": {"total_paginas": 1},
             }}
-        with patch("monitor_supabase.http_json", side_effect=response):
+        with patch("monitor_supabase.pagina_api", side_effect=response):
             items = fetch_publications("ticket", START, END)
         self.assertEqual(len(items), 1)
         params = requests[0]
@@ -69,7 +69,7 @@ class PaginationTests(unittest.TestCase):
 
     def test_saturacion_en_publicaciones_subdivide_manteniendo_filtro(self):
         requests = []
-        def response(url, headers):
+        def response(ticket, url, recurso):
             q = parse_qs(urlsplit(url).query)
             requests.append(q)
             minutes = (datetime.fromisoformat(q["publicado_hasta"][0].replace("Z","+00:00"))
@@ -81,7 +81,7 @@ class PaginationTests(unittest.TestCase):
             return {"success": "OK", "payload": {
                 "items": items, "paginacion": {"total_paginas": pages},
             }}
-        with patch("monitor_supabase.http_json", side_effect=response):
+        with patch("monitor_supabase.pagina_api", side_effect=response):
             result = fetch_publications("ticket", START, END)
         self.assertEqual(len(result), 2)
         self.assertEqual(len(requests), 3)
@@ -89,12 +89,12 @@ class PaginationTests(unittest.TestCase):
                             for q in requests))
 
     def test_limite_detectado_antes_de_pedir_pagina_31(self):
-        def response(url, headers):
+        def response(ticket, url, recurso):
             return {"success": "OK", "payload": {
                 "items": [{"codigo": "A"}],
                 "paginacion": {"total_paginas": MAX_PAGES + 6},
             }}
-        with patch("monitor_supabase.http_json", side_effect=response) as http:
+        with patch("monitor_supabase.pagina_api", side_effect=response) as http:
             with self.assertRaises(TooManyPagesError):
                 _fetch_pages("ticket", START, END)
         self.assertEqual(http.call_count, 1)
@@ -128,6 +128,67 @@ class PaginationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "segunda mitad"):
                 synchronize_window(db, "ticket", START, END)
         self.assertFalse(db.saved)
+
+
+
+class CuotaCompartida(unittest.TestCase):
+    def test_retry_after_segundos_fecha_y_encabezado_no_confiable(self):
+        from chilecompra import retry_after
+        self.assertEqual(retry_after("3600"),(3600,3600))
+        fecha = "Mon, 16 Nov 2026 09:02:00 GMT"
+        self.assertEqual(retry_after(fecha,START),(120,fecha))
+        self.assertEqual(retry_after(fecha,END),(0,fecha))
+        self.assertEqual(retry_after(None),(None,None))
+        self.assertEqual(retry_after("valor privado"),(None,"invalido"))
+
+    def test_429_corto_un_solo_reintento_y_dos_turnos(self):
+        from unittest.mock import Mock
+        from urllib.error import HTTPError
+        from chilecompra import consultar,metricas
+        db=Mock()
+        db.request.side_effect=[{"turno":"a"},{"esperar":3,"hasta":"t"},{"turno":"b"},{}]
+        llamada=Mock(side_effect=[HTTPError("test",429,"",{"Retry-After":"3"},None),123])
+        antes=metricas.copy()
+        with patch("chilecompra.esperar") as espera:
+            self.assertEqual(consultar(db,"cambios",llamada),123)
+            self.assertGreaterEqual(espera.call_args.args[0],3)
+        self.assertEqual(llamada.call_count,2)
+        self.assertEqual(metricas["cambios"]-antes["cambios"],2)
+        self.assertEqual(metricas["http_429"]-antes["http_429"],1)
+        self.assertEqual(metricas["reintentos"]-antes["reintentos"],1)
+        self.assertEqual(db.request.call_args_list[1].kwargs["data"]["p_retry"],3)
+        self.assertEqual(db.request.call_args_list[-1].kwargs["data"]["p_turno"],"b")
+
+    def test_429_largo_detiene_y_pausa_otro_endpoint_sin_consumo(self):
+        from unittest.mock import Mock
+        from urllib.error import HTTPError
+        from chilecompra import consultar,PausaAPI
+        db=Mock()
+        db.request.side_effect=[{"turno":"a"},{"esperar":3600,"hasta":"t"},{"motivo":"pausa","hasta":"t"}]
+        llamada=Mock(side_effect=HTTPError("test",429,"",{"Retry-After":"3600"},None))
+        with patch("chilecompra.esperar") as espera:
+            for recurso in ("publicaciones","detalle"):
+                with self.assertRaises(PausaAPI):
+                    consultar(db,recurso,llamada)
+            espera.assert_not_called()
+        self.assertEqual(db.request.call_args_list[1].kwargs["data"]["p_retry"],3600)
+        self.assertEqual(llamada.call_count,1)
+
+    def test_espaciado_presupuesto_y_limite_de_reintentos(self):
+        from unittest.mock import Mock
+        from chilecompra import consultar,PausaAPI
+        db=Mock()
+        db.request.side_effect=[{"motivo":"espaciado","esperar":5},{"motivo":"tope_diario"}]
+        llamada=Mock()
+        with patch("chilecompra.esperar") as pausa,self.assertRaises(PausaAPI):
+            consultar(db,"cambios",llamada)
+        self.assertGreaterEqual(pausa.call_args.args[0],5)
+        llamada.assert_not_called()
+        llamada.side_effect=TimeoutError()
+        db.request.side_effect=[{"turno":"x"},{}]*3
+        with patch("chilecompra.esperar"),self.assertRaises(RuntimeError):
+            consultar(db,"publicaciones",llamada)
+        self.assertEqual(llamada.call_count,3)
 
 
 if __name__ == "__main__":

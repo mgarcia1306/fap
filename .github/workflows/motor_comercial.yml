@@ -9,6 +9,9 @@ on:
       timezone: America/Santiago
   workflow_call:
     inputs:
+      solo_cola:
+        type: boolean
+        default: false
       programado:
         type: boolean
         required: true
@@ -56,7 +59,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install openpyxl==3.1.5
       - if: ${{ !inputs.programado && github.event_name == 'workflow_dispatch' }}
-        run: python -m unittest discover -q
+        run: python -m unittest discover -b -q
       - name: Perfiles de FARO
         if: ${{ !inputs.entrega_piloto && !inputs.programado && github.event_name == 'workflow_dispatch' }}
         env:
@@ -77,11 +80,11 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           FARO_CLIENTES_SECRET_KEY: ${{ secrets.FARO_CLIENTES_SECRET_KEY }}
           FARO_PILOT_EMAIL: ${{ secrets.FARO_PILOT_EMAIL }}
-          FARO_SOLO_COLA: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          FARO_SOLO_COLA: ${{ (github.event_name == 'schedule' || inputs.solo_cola) && '1' || '0' }}
           FARO_PROGRAMADO: ${{ inputs.programado && '1' || '0' }}
           SOLO_EVALUAR: ${{ inputs.modo_piloto == 'evaluar' && '1' || '0' }}
           SOLO_ENTREGAR: ${{ inputs.modo_piloto == 'entregar' && '1' || '0' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          CHILECOMPRA_TICKET: ${{ github.event_name != 'schedule' && secrets.CHILECOMPRA_TICKET || '' }}
+          CHILECOMPRA_TICKET: ${{ github.event_name != 'schedule' && !inputs.solo_cola && secrets.CHILECOMPRA_TICKET || '' }}
         run: python entrega_piloto.py

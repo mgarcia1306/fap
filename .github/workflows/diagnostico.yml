@@ -23,6 +23,8 @@ jobs:
 
       - name: Probar API Compra Agil
         env:
+          SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           CHILECOMPRA_TICKET: ${{ secrets.CHILECOMPRA_TICKET }}
           PYTHONUNBUFFERED: '1'
         run: python diagnostico.py

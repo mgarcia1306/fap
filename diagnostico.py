@@ -1,10 +1,9 @@
 
 import os
-import json
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError, URLError
+from chilecompra import consultar, obtener_json, etapa
+from monitor_supabase import Store, URL_RADAR
 from urllib.parse import urlencode
 
 
@@ -20,7 +19,7 @@ def formato_fecha(fecha):
     return fecha.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-# Consultamos solamente los últimos cinco minutos
+# Consultamos solamente los últimos sesenta minutos
 ahora = datetime.now(timezone.utc)
 inicio = ahora - timedelta(minutes=60)
 
@@ -33,14 +32,8 @@ params = {
 
 url = API_URL + "?" + urlencode(params)
 
-request = Request(
-    url,
-    headers={
-        "ticket": ticket,
-        "Accept": "application/json"
-    }
-)
-
+if os.environ["SUPABASE_URL"].rstrip("/") != URL_RADAR:
+    raise SystemExit("Proyecto de radar incorrecto")
 print("=== DIAGNÓSTICO FARO ===", flush=True)
 print("Modo: intervalo de fechas reciente")
 print(f"Desde: {formato_fecha(inicio)}")
@@ -49,44 +42,11 @@ print("Realizando una única solicitud...", flush=True)
 
 tiempo_inicio = time.monotonic()
 
-try:
-    with urlopen(request, timeout=45) as response:
-        duracion = time.monotonic() - tiempo_inicio
-        data = json.load(response)
-
-        print(f"\nHTTP: {response.status}")
-        print(f"Tiempo de respuesta: {duracion:.2f} segundos")
-        print(f"Resultado API: {data.get('success')}")
-
-        payload = data.get("payload") or {}
-        items = payload.get("items", [])
-        paginacion = payload.get("paginacion") or {}
-
-        print(f"Registros en la página: {len(items)}")
-        print(
-            "Total de resultados:",
-            paginacion.get("total_resultados", "No informado")
-        )
-
-        for item in items:
-            print(
-                item.get("codigo"),
-                "-",
-                item.get("nombre")
-            )
-
-except HTTPError as error:
+with etapa("diagnostico"):
+    data = consultar(Store(),"diagnostico",lambda: obtener_json(url,ticket))
     duracion = time.monotonic() - tiempo_inicio
-
-    print(f"\nHTTP ERROR: {error.code}")
-    print(f"Tiempo transcurrido: {duracion:.2f} segundos")
-    print(f"Motivo: {error.reason}")
-
-except (URLError, TimeoutError) as error:
-    duracion = time.monotonic() - tiempo_inicio
-
-    print("\nERROR DE CONEXIÓN")
-    print(f"Tiempo transcurrido: {duracion:.2f} segundos")
-    print(str(error))
-
-print("\n=== FIN DEL DIAGNÓSTICO ===")
+    print(f"Tiempo de respuesta {duracion:.2f} segundos")
+    print("Respuesta correcta",data.get("success")=="OK")
+    payload = data.get("payload") or {}
+    print("Registros en la página",len(payload.get("items",[])))
+    print("Total de resultados",(payload.get("paginacion") or {}).get("total_resultados"))

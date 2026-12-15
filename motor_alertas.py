@@ -6,7 +6,7 @@ import json
 import os
 import re
 from datetime import datetime, timezone
-from urllib.request import Request, urlopen
+from chilecompra import consultar, obtener_json, etapa, PausaAPI, SinReserva
 from urllib.parse import quote
 from monitor_supabase import Store, API_URL, parse_dt, fecha_chile
 from matching_alertas import evaluar, clave_alerta, prioridad
@@ -56,10 +56,9 @@ def vigente(payload, fila):
 
 
 def fetch_detail(ticket, codigo):
-    # Una solicitud por intento; sin reintentos automáticos.
-    req = Request(API_URL + "/" + quote(codigo, safe=""), headers={"ticket":ticket,"Accept":"application/json"})
-    with urlopen(req, timeout=35) as response:
-        return json.load(response)
+    # La cuota se reserva en consultar() antes de cada intento físico.
+    return obtener_json(API_URL + "/" + quote(codigo,safe=""),ticket)
+
 
 def candidatos(db, region=None, perfiles=None, solo_cache=False):
     filtro = None
@@ -113,11 +112,12 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
         raise ValueError("Falta ticket")
     ahora = ahora or datetime.now(timezone.utc)
     result = dict.fromkeys(("candidatos","cache","pendientes","consultas","guardados","errores",
-                            "coincidencias","encoladas","descartadas","sin_senal","desactualizadas"), 0)
+                            "coincidencias","encoladas","descartadas","sin_senal","desactualizadas","aplazadas","desde_api"), 0)
     if perfiles == []:
         return result
     presupuesto_agotado = False
-    filas = candidatos(db, region, perfiles)
+    with etapa("candidatas"):
+        filas = candidatos(db, region, perfiles)
     turnos = {p["id"]: ahora if inmediato else proxima_entrega(p,ahora) for p in perfiles or []}
     grupos = defaultdict(list)
     por_fila = {}
@@ -161,16 +161,24 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
             if not ejecutar or presupuesto_agotado or result["consultas"] >= limite:
                 continue
             args = {"p_id":row["id"], "p_version":row["version"]}
-            if not db.request("rpc/faro_reservar","POST",data=args):
-                presupuesto_agotado = db.request("faro_cupos_detalle")[0]["libres"] == 0
-                continue
-            result["consultas"] += 1
+            def intento():
+                result["consultas"] += 1
+                return fetch(ticket,row["codigo"])
             try:
-                respuesta = fetch(ticket,row["codigo"])
+                respuesta = consultar(db,"detalle",intento,reserva=args)
+                result["desde_api"] += 1
                 detail = detalle_minimo(respuesta,row["codigo"])
                 if perfiles is not None and not vigente(respuesta["payload"],row):
                     result["desactualizadas"] += 1
                     continue
+            except SinReserva:
+                presupuesto_agotado = db.request("faro_cupos_detalle")[0]["libres"] == 0
+                continue
+            except PausaAPI as exc:
+                result["aplazadas"] += 1
+                result["restriccion"] = str(exc)
+                presupuesto_agotado = True
+                continue
             except Exception as exc:
                 result["tipo_error"] = type(exc).__name__
                 if getattr(exc,"code",None):
@@ -216,7 +224,8 @@ def main():
     if os.environ.get("SUPABASE_URL","").rstrip("/") != URL_RADAR:
         p.error("SUPABASE_URL debe corresponder a radar_faro")
     perfiles = cargar_perfiles()
-    resultado = run(Store(),a.region,a.limite,a.enriquecer,os.getenv("CHILECOMPRA_TICKET"),
+    with etapa("evaluacion"):
+        resultado = run(Store(),a.region,a.limite,a.enriquecer,os.getenv("CHILECOMPRA_TICKET"),
                     perfiles=perfiles,persistir=a.encolar)
     resultado["perfiles_elegibles"] = len(perfiles)
     if a.borradores and perfiles:

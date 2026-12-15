@@ -4,7 +4,7 @@
 
 El formulario de Firebase llama a las funciones de alta y activación en FARO. El alta, el reenvío y los informes usan Gmail SMTP con TLS implícito en el puerto 465. Resend se conserva como respaldo manual del correo de activación original. Una pérdida de confirmación no conmuta de proveedor. La prueba mantiene el bloqueo de alta y envío a terceros hasta autorización expresa. El cliente ficticio se registró y activó el 9 de diciembre. Se confirmó la recepción del informe del 12 de diciembre en INBOX por Message-ID en modo de lectura.
 
-El monitor llama a `motor_comercial.yml` en modo programado después de cada ingesta reciente correcta. Se evalúan juntos los dos perfiles ficticios activos. Las alertas se entregan en el primer ciclo correcto desde su turno, incluso si no hay coincidencias nuevas. Se cotejan el perfil, la versión de la compra, el llamado, la reapertura y el cierre antes de transmitir. Una reapertura acreditada por el historial puede originar una alerta nueva. Un cambio de texto por sí solo no la habilita.
+El monitor llama a `motor_comercial.yml` en modo programado después de cada ingesta reciente correcta. Si la ingesta queda incompleta, el flujo usa exclusivamente la cola de alertas y su caché vigente. Se evalúan juntos los dos perfiles ficticios activos. Las alertas se entregan en el primer ciclo correcto desde su turno, incluso si no hay coincidencias nuevas. Se cotejan el perfil, la versión de la compra, el llamado, la reapertura y el cierre antes de transmitir. Una reapertura acreditada por el historial puede originar una alerta nueva. Un cambio de texto por sí solo no la habilita.
 
 El correo y el Excel separan la región compradora de la dirección declarada en `payload.entrega.direccion_entrega`. Se advierten diferencias explícitas y direcciones inciertas. No se geocodifica ni se descarta por dirección. El proveedor debe revisar las bases y los adjuntos.
 
@@ -13,6 +13,12 @@ El flujo también admite ejecución manual. Con `entrega_piloto` se admite evalu
 Sin `entrega_piloto`, la opción `enriquecer` permite evaluar perfiles activos y encolar sin transporte de correo. Para la revisión privada de la prueba gratuita, ejecutar localmente `python motor_alertas.py --borradores <directorio_privado>` con las dos credenciales independientes. Se preparan borradores sin destinatario para alertas pendientes que ya alcanzaron su turno. Los archivos temporales del runner se descartan. Los datos de clientes no se incluyen en artefactos públicos.
 
 El orden de consulta privilegia productos, rubros y señales parciales, alternando regiones a igualdad de prioridad. El presupuesto compartido es de cinco consultas por 15 minutos. Se comprueban vigencia, exclusiones, monto y cobertura antes de reservar. Las compras sin señal en el título o sin cupo quedan pendientes. Las categorías del catálogo de faro-web están fijadas por commit y SHA-256. Para un rubro reconocido y un producto textual se exige coincidencia de ambos en una misma línea. Los informes identifican la línea pertinente y advierten cuando existen otros productos.
+
+## Restricciones de ChileCompra
+
+El [control compartido](MONITOREO_ACTUALIDAD.md) obtiene el turno y ejecuta la reserva de detalle en la misma transacción. Cada solicitud de detalle, incluso una rechazada, consume una de las cinco reservas compartidas con retención en 15 minutos. Una compra ya reservada espera a otro ciclo tras expirar tanto la pausa común como su propia reserva. No hay reintentos inmediatos de detalle.
+
+Ante un 429 se detienen las solicitudes de detalle restantes. Se mantienen el procesamiento de la caché, la cola y las validaciones antes de SMTP. En Actions una advertencia y el estado parcial distinguen el aplazamiento de un error que requiere intervención. El resumen diferencia consultas, respuestas, detalles guardados, coincidencias, nuevas alertas en cola, alertas y mensajes aceptados por Gmail. La aceptación SMTP y la recepción en bandeja se verifican por separado.
 
 ## Horarios de entrega
 
