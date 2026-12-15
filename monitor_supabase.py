@@ -23,6 +23,7 @@ RECENT_LOOKBACK = timedelta(minutes=90)
 REGIONAL = "faro_region_"
 RETROSPECTIVA = timedelta(days=7)
 OVERLAP = timedelta(minutes=20)
+TRAMO_REANUDACION = timedelta(minutes=15)
 WINDOW = timedelta(hours=1)
 MAX_PAGES = 30
 MIN_SPLIT_WINDOW = timedelta(minutes=2)
@@ -519,13 +520,30 @@ def monitor_actualidad(db,ticket,now):
     desde = now - RECENT_LOOKBACK
     if previo and previo.astimezone(CHILE_TZ).utcoffset()==now.astimezone(CHILE_TZ).utcoffset():
         desde = max(desde,previo-OVERLAP)
+    if api_wallclock_chile_as_utc(desde)>=api_wallclock_chile_as_utc(now):
+        desde = now-RECENT_LOOKBACK
     registro("ventana",desde=iso(desde),hasta=iso(now),minutos=round((now-desde).total_seconds()/60,2))
-    items = listar(ticket,desde,now)
-    with etapa("persistencia"):
-        escritos = guardar_versiones(db,items,regiones,now)
-        preparar_regiones(db,regiones,now)
-        db.save_cursor(now,escritos,fuente=RECENT_CURSOR)
-    return escritos
+    # Tras otra ejecución perdida, confirmar tramos completos sin repetir el
+    # solapamiento de 20 minutos dentro del mismo trabajo. Nunca retroceder.
+    dividir = (previo is not None and now-previo>OVERLAP and
+               desde.astimezone(CHILE_TZ).utcoffset()==now.astimezone(CHILE_TZ).utcoffset())
+    hasta = min(now,max(previo+timedelta(minutes=5),desde+TRAMO_REANUDACION)) if dividir else now
+    escritos = 0
+    primera = True
+    while True:
+        items = listar(ticket,desde,hasta)
+        with etapa("persistencia"):
+            n = guardar_versiones(db,items,regiones,now)
+            if primera:
+                # Registrar brechas y nuevas regiones antes de mover el cursor.
+                preparar_regiones(db,regiones,now)
+                primera = False
+            db.save_cursor(hasta,n,fuente=RECENT_CURSOR)
+            escritos += n
+        registro("tramo_confirmado",hasta=iso(hasta),escrituras=n)
+        if hasta==now:
+            return escritos
+        desde,hasta = hasta-timedelta(seconds=1),min(now,hasta+TRAMO_REANUDACION)
 
 
 def main():

@@ -148,6 +148,9 @@ class CuotaCompartida(unittest.TestCase):
         db=Mock()
         db.request.side_effect=[{"turno":"a"},{"esperar":3,"hasta":"t"},{"turno":"b"},{}]
         llamada=Mock(side_effect=[HTTPError("test",429,"",{"Retry-After":"3"},None),123])
+        bloque=patch.dict(metricas,reintentos_429=0)
+        bloque.start()
+        self.addCleanup(bloque.stop)
         antes=metricas.copy()
         with patch("chilecompra.esperar") as espera:
             self.assertEqual(consultar(db,"cambios",llamada),123)
@@ -158,6 +161,22 @@ class CuotaCompartida(unittest.TestCase):
         self.assertEqual(metricas["reintentos"]-antes["reintentos"],1)
         self.assertEqual(db.request.call_args_list[1].kwargs["data"]["p_retry"],3)
         self.assertEqual(db.request.call_args_list[-1].kwargs["data"]["p_turno"],"b")
+
+    def test_429_sin_cabecera_espera_pausa_completa_y_no_repite_otra_vez(self):
+        from unittest.mock import Mock
+        from urllib.error import HTTPError
+        from chilecompra import consultar,metricas,PausaAPI
+        db=Mock()
+        db.request.side_effect=[{"turno":"a"},{"esperar":120,"hasta":"t"},
+                                {"turno":"b"},{},{"turno":"c"},{"esperar":120,"hasta":"u"}]
+        llamada=Mock(side_effect=[HTTPError("test",429,"",{},None),123,HTTPError("test",429,"",{},None)])
+        with patch.dict(metricas,reintentos_429=0),patch("chilecompra.esperar") as espera:
+            self.assertEqual(consultar(db,"publicaciones",llamada),123)
+            with self.assertRaises(PausaAPI):
+                consultar(db,"cambios",llamada)
+            espera.assert_called_once()
+            self.assertGreaterEqual(espera.call_args.args[0],120)
+            self.assertEqual(llamada.call_count,3)
 
     def test_429_largo_detiene_y_pausa_otro_endpoint_sin_consumo(self):
         from unittest.mock import Mock

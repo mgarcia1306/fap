@@ -163,7 +163,9 @@ class ActualidadTest(unittest.TestCase):
         db.cursors=[(inicio,0,RECENT_CURSOR)]
         with patch("monitor_supabase.listar",return_value=[]) as leer:
             monitor_actualidad(db,"ticket",NOW)
-            leer.assert_called_once_with("ticket",NOW-RECENT_LOOKBACK,NOW)
+            self.assertEqual(leer.call_args_list[0].args[1],NOW-RECENT_LOOKBACK)
+            self.assertEqual(leer.call_args_list[-1].args[2],NOW)
+            self.assertEqual(db.cursors[-1][0],NOW)
         for fila in db.filas.values():
             self.assertEqual(fila["estado"],"pendiente")
             self.assertEqual(fila["ultimo_cambio_procesado_at"],iso(inicio))
@@ -171,6 +173,22 @@ class ActualidadTest(unittest.TestCase):
         with patch("monitor_supabase.listar") as leer,self.assertRaises(RuntimeError):
             monitor_actualidad(db,"ticket",NOW-timedelta(minutes=1))
         leer.assert_not_called()
+
+    def test_reanudar_tras_429_conserva_solo_tramos_completos(self):
+        from chilecompra import PausaAPI
+        db=FakeDB()
+        anterior=NOW-timedelta(minutes=30)
+        db.cursors=[(anterior,0,RECENT_CURSOR)]
+        with patch("monitor_supabase.listar",side_effect=[[],PausaAPI("pausa")]) as leer, self.assertRaises(PausaAPI):
+            monitor_actualidad(db,"ticket",NOW)
+        hasta=anterior+timedelta(minutes=5)
+        self.assertEqual(db.cursors[-1][0],hasta)
+        self.assertEqual(leer.call_args_list[0].args[1:],(anterior-timedelta(minutes=20),hasta))
+        self.assertEqual(leer.call_args_list[1].args[1],hasta-timedelta(seconds=1))
+        with patch("monitor_supabase.listar",return_value=[]) as leer:
+            monitor_actualidad(db,"ticket",NOW)
+            self.assertEqual(leer.call_args_list[0].args[1],hasta-timedelta(minutes=20))
+        self.assertEqual(db.cursors[-1][0],NOW)
 
     def test_429_en_cambios_no_confirma_publicacion_ni_cursor(self):
         from chilecompra import PausaAPI

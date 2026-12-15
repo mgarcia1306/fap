@@ -137,8 +137,11 @@ def consultar(db, recurso, accion, *, reserva=None):
             demora = cierre["esperar"]
             registro("http_429",recurso=recurso,retry_after=recibido,
                      pausa_s=demora,hasta=cierre["hasta"],intento=intento+1)
-            if not (listado and intento==0 and segundos is not None and demora<=10):
+            # Recuperar la misma página sin descargar otra vez las anteriores.
+            # Un único reintento por proceso y solo con pausa acotada.
+            if not (listado and intento==0 and demora<=120 and metricas["reintentos_429"]==0):
                 aplazar(recurso,"http_429",cierre["hasta"])
+            metricas["reintentos_429"] += 1
         elif listado and estado in (0,500,502,503,504,522) and intento<2:
             demora = max(5*(2**intento),segundos or 0)
             if demora>60:

@@ -4,12 +4,16 @@ name: FARO - Monitor de actualidad
 # El cron nativo se desactiva al habilitar el scheduler externo.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/actualidad.yml']
 
 permissions:
   contents: read
 
 jobs:
   reciente:
+    if: github.event_name == 'workflow_dispatch' || (github.run_attempt == 1 && github.event.head_commit.message == 'Reanudar la ingesta interrumpida por 429 y confirmar por tramos ambas fuentes de Compra Ágil')
     outputs:
       confirmada: ${{ steps.ingesta.outputs.confirmada }}
     concurrency:
@@ -72,7 +76,7 @@ jobs:
 
   comercial:
     needs: reciente
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.reciente.result != 'skipped' }}
     uses: ./.github/workflows/motor_comercial.yml
     with:
       programado: true
