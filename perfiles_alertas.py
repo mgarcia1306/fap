@@ -62,25 +62,52 @@ COLUMNAS = ("rut_empresa,estado,plan,fecha_inicio,fecha_fin,acepta_terminos,acep
             "cobertura_tipo,cobertura,rubros_macro,productos_estrella,exclusiones,monto_min,monto_max,horarios_entrega")
 
 
+class CatalogoFaro(dict):
+    """Mapa de códigos compatible con v3; señales adicionales separadas."""
+    def __init__(self):
+        super().__init__()
+        self.senales = {}
+
+
+def construir_catalogo(datos):
+    catalogo = CatalogoFaro()
+    for grupo in json.loads(datos)["grupos"]:
+        for rubro in grupo["rubros"]:
+            codigos = set([c[:6] for c in rubro["categorias_onu"]] + rubro["productos_onu"])
+            terminos = tuple(dict.fromkeys(rubro.get("equivalencias", []) + rubro.get("senales_busqueda", [])))
+            for nombre in (rubro["id"], rubro["nombre"]):
+                clave = normalizar(nombre)
+                if clave in catalogo and catalogo[clave] != codigos:
+                    raise ValueError("Rubro ambiguo en catálogo FARO")
+                catalogo[clave] = codigos
+                catalogo.senales[clave] = terminos
+    return catalogo
+
+
+# Se mantienen referencia inmutable y comprobación SHA-256; actualizar conjuntamente.
+CATALOGO_COMMIT = "fc534cb22b98f43ee00de9537b2c63d9da320fbc"
+CATALOGO_SHA256 = "aa25c2d7e4b95650416807ece5c988a3292655918736565ec12ef9e9cf05bee2"
+
+
 @lru_cache(maxsize=1)
 def catalogo_faro():
-    # Únicamente el catálogo estático de faro-web. Sin credenciales ni datos de clientes.
     url = ("https://raw.githubusercontent.com/mgarcia1306/faro-web/"
-           "209990fa2d0fe90eafa2a8bf59cbe114c97743b4/data/rubros_faro.json")
+           + CATALOGO_COMMIT + "/data/rubros_faro.json")
     with urlopen(url,timeout=15) as response:
-        datos = response.read(100000)
-    if hashlib.sha256(datos).hexdigest() != "ef86a7be6d7b2c352148653e6c7011c55d215df2f8fcf36da8a5529dbea138c1":
+        datos = response.read(100001)
+    if len(datos) > 100000 or hashlib.sha256(datos).hexdigest() != CATALOGO_SHA256:
         raise ValueError("Catálogo de FARO sin verificar")
-    return {normalizar(nombre):set([c[:6] for c in r["categorias_onu"]]+r["productos_onu"])
-            for grupo in json.loads(datos)["grupos"] for r in grupo["rubros"]
-            for nombre in (r["id"],r["nombre"])}
+    return construir_catalogo(datos)
 
 
-def aplicar_catalogo(perfil):
+def aplicar_catalogo(perfil, catalogo=None):
     if perfil and perfil.get("rubros"):
-        catalogo = catalogo_faro()
+        catalogo = catalogo_faro() if catalogo is None else catalogo
         perfil["categorias"] = set().union(*(catalogo.get(normalizar(r),set()) for r in perfil["rubros"]))
         perfil["categorias"].update(perfil["codigos_rubro"])
+        senales = getattr(catalogo, "senales", {})
+        perfil["senales_rubro"] = tuple(dict.fromkeys(
+            t for r in perfil["rubros"] for t in senales.get(normalizar(r), ())))
     return perfil
 
 

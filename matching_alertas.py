@@ -60,6 +60,10 @@ def prioridad(perfil, fila):
         return 3
     if any(palabras(t) & titulo for t in terminos):
         return 2
+    # Sinónimos y términos del catálogo sólo elevan la prioridad de consulta.
+    # No modifican evaluar(), ni el criterio final de productos y categorías.
+    if any(coincide(t,titulo) for t in perfil.get("senales_rubro",[])):
+        return 1
     # Un código UNSPSC suele figurar sólo en el detalle.
     return int(bool(perfil.get("unspsc")))
 

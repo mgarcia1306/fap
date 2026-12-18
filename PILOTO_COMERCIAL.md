@@ -134,3 +134,26 @@ En Actions elegir **FARO - Piloto comercial**, marcar entrega_piloto y seleccion
 - **completo** combina ambas operaciones en ese orden.
 
 La clave única combina cliente, oportunidad, llamado y reapertura. Solo se reservan alertas pendientes. Se revalida cada destinatario antes de transmitir y se cambia la reserva a incierta antes de DATA. Ante interrupciones, verificar el estado de ese cliente antes de cualquier intervención manual. La aceptación de Gmail queda registrada por separado de la recepción. La comprobación IMAP se limita al mensaje enviado al propio buzón de FARO. El segundo buzón confirma su recepción de manera independiente.
+
+## Candidato de desarrollo: términos alternativos de rubro v4 (18-12-2026)
+
+El catálogo de faro-web añade equivalencias confirmables en el registro y
+señales de búsqueda. Bestia 2 carga ambas como señales de título **solo**
+para los rubros canónicos ya declarados, con prioridad 1. Los niveles
+4/3/2, los códigos anteriores, las exclusiones, cobertura, monto, vigencia,
+categorías y `evaluar()` no cambian. No se normaliza automáticamente un rubro
+manual no confirmado. No se cambia la cuota compartida ni la cola.
+
+La comparación del candidato con la versión anterior sobre 2.338 candidatas
+de la madrugada del 18/12, mismos perfiles/turnos y mismo conjunto de filas,
+en simulación sin escrituras ni consultas de detalle, cambió 27 títulos de
+prioridad 0 a 1. Las 56 fichas en caché y seis pares perfil/oportunidad
+coincidentes fueron idénticos. Las 27 son candidatas a detalle, no matches.
+El presupuesto de 5 por 15 minutos es compartido con retención; no se
+garantizan fechas de consulta o entrega. La muestra no es una transacción
+atómica (se obtuvo por particiones en una ventana de 38 segundos).
+
+No fusionar ni ejecutar en producción sin autorización. Para validar:
+`python -m unittest discover -v`. El pin inmutable del catálogo y su SHA-256
+se cambian juntos. Para revertir, revertir el cambio completo del motor
+(incluido el pin), no alterar la cola ni revertir registros de clientes.
