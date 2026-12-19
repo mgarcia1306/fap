@@ -1,0 +1,4 @@
+# Dependencias exclusivas de la aplicación de Render (no del motor operativo).
+gunicorn>=27.0,<28
+PyJWT[crypto]>=2.13,<3
+cryptography>=50.0,<51

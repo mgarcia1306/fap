@@ -1,0 +1,55 @@
+<!doctype html><html lang="es-CL"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FARO | Centro de control</title><link rel="stylesheet" href="/admin.css"><script src="/admin.js" defer></script><script src="/laboratorio.js" defer></script></head>
+<body><header class="top"><div class="wordmark"><span class="mark">F</span><span>FARO<small>Centro de control</small></span></div>
+<div class="top-controls"><span class="mode" id="mode">Conectando…</span><form id="logout" method="post" action="/logout" hidden><button type="submit" class="quiet">Cerrar sesión</button></form></div></header>
+<main><nav class="workspace-nav" aria-label="Secciones"><button id="nav-admin" aria-pressed="true" type="button">Administración</button><button id="nav-lab" aria-pressed="false" type="button">Laboratorio FARO</button></nav>
+<div id="view-admin"><div class="heading"><div><p class="overline">Gestión comercial</p><h1>Resumen de clientes</h1><p id="updated" class="sub">Cargando información…</p></div><button class="secondary" id="refresh">Actualizar datos</button></div>
+<p id="notice" class="notice" hidden role="status"></p><p id="error" class="error" hidden role="alert"></p>
+<div id="content" hidden>
+<section class="kpis" aria-label="Indicadores"><article><span>Clientes registrados</span><strong id="total">—</strong></article><article><span>Activos y vigentes</span><strong id="active">—</strong></article><article><span>Pendientes de activación</span><strong id="pending">—</strong></article><article><span>Alertas aceptadas por SMTP</span><strong id="accepted">—</strong><small>Últimos 30 días conservados</small></article></section>
+<section class="panel"><div class="section-head"><div><h2>Clientes</h2><p class="sub">Selecciona un cliente para consultar su perfil comercial.</p></div><span class="count" id="visible-count"></span></div>
+<div class="filters"><label class="search">Buscar empresa, correo o rubro<input type="search" id="query" placeholder="Buscar…" autocomplete="off"></label>
+<label>Estado<select id="state"><option value="">Todos</option><option value="activo">Activo</option><option value="pendiente_activacion">Pendiente de activación</option><option value="vencido">Vencido</option><option value="otro">Otros</option></select></label>
+<label>Plan<select id="plan"><option value="">Todos</option><option value="gratuito">Gratuito</option><option value="pro">Pro</option><option value="premium">Premium</option></select></label></div>
+<div class="table-wrap"><table><thead><tr><th>Empresa</th><th>Estado</th><th>Plan</th><th>Prueba / vigencia</th><th>Alertas aceptadas</th><th>Última aceptación</th></tr></thead><tbody id="client-rows"></tbody></table></div><p id="empty" class="sub" hidden>Sin clientes que coincidan con los filtros.</p></section>
+<div class="lower"><section class="panel"><h2>Estado de alertas</h2><p class="sub">Cola de los últimos 30 días conservados en el radar.</p><div id="delivery"></div></section>
+<section class="panel"><h2>Valoración de oportunidades</h2><p id="feedback-summary" class="sub"></p><div id="feedback"></div></section></div>
+<section class="panel"><h2>Valoraciones recientes</h2><div id="feedback-recent"></div></section>
+<p class="footer">Solo lectura · FARO.public.clientes y radar_faro · La aceptación SMTP no confirma recepción ni lectura. Los datos anteriores a la retención disponible pueden faltar.</p>
+</div></div>
+<section id="view-lab" hidden>
+<div class="heading"><div><h1>Laboratorio FARO</h1><p class="sub">Simula un perfil ficticio, compara señales y revisa decisiones sin alterar el radar.</p></div></div>
+<p class="notice" id="lab-notice">Solo lectura · No envía correos ni reserva consultas a ChileCompra.</p>
+<p id="lab-error" class="error" role="alert" hidden></p>
+<div class="lab-layout">
+<section class="panel lab-form"><h2>Perfil de simulación</h2>
+<form id="lab-form">
+<label for="lab-rubros">Rubros del catálogo <small>(Ctrl + clic para varios)</small></label><select id="lab-rubros" multiple size="6"></select>
+<label>Rubros manuales (opcional)<textarea id="lab-manual" rows="2" placeholder="Uno por línea"></textarea></label>
+<label>Productos, servicios o códigos UNSPSC <small>(al menos uno; separar por línea)</small><textarea id="lab-products" rows="3" required placeholder="Pernos
+Herramientas manuales">Pernos</textarea></label>
+<label>Excluir (opcional)<textarea id="lab-exclude" rows="2" placeholder="Uno por línea">usados</textarea></label>
+<fieldset class="lab-regions"><legend>Cobertura geográfica</legend><label class="checkline"><input type="checkbox" id="lab-all"> Todo Chile</label><select id="lab-region" multiple size="5" aria-label="Regiones"></select></fieldset>
+<div class="money-inputs"><label>Monto mínimo CLP<input type="number" min="0" max="1000000000000" step="1" id="lab-min" placeholder="Sin mínimo"></label><label>Monto máximo CLP<input type="number" min="0" max="1000000000000" step="1" id="lab-max" placeholder="Sin máximo"></label></div>
+<div class="experiment"><h3>Experimentar con señales nuevas</h3><p class="sub">Sólo elevan prioridad de consulta. No cambian productos, categorías ni el criterio final.</p><label>Señales alternativas<textarea id="lab-alts" rows="3" placeholder="Una por línea">material de fijación
+insumos para obras menores</textarea></label></div>
+<label class="checkline"><input id="lab-refresh" type="checkbox"> Obtener una muestra nueva</label>
+<button id="lab-run" type="submit">Simular perfil</button><p id="lab-progress" class="sub" role="status"></p>
+</form></section>
+<div class="lab-results">
+<section class="panel" id="lab-welcome"><h2>Explora las decisiones del motor</h2><p class="sub">Ejecuta una simulación para ver coincidencias verificadas, títulos sin señal y una muestra de oportunidades por revisar. La comparación utiliza el mismo corte de datos para ambas versiones.</p></section>
+<div id="lab-result" hidden>
+<p class="sub" id="lab-cut"></p><p class="notice" id="lab-coverage" hidden></p><p class="notice" id="lab-partial" hidden>Se alcanzó el límite de 5.000 filas; resultados parciales.</p>
+<div class="lab-kpis"><article><span>Coincidencias verificadas</span><strong id="lab-matches">—</strong></article><article><span>Pendientes con señal</span><strong id="lab-pending">—</strong></article><article><span>Sin señal y sin ficha</span><strong id="lab-nosignal">—</strong></article><article><span>Priorizadas por propuesta</span><strong id="lab-gained">—</strong></article></div>
+<section class="panel"><h2>Comparación de señales</h2><p class="sub" id="lab-compare"></p><div class="lab-compare-bars" id="lab-bars"></div><p class="sub" id="lab-cache-rescue"></p></section>
+<section class="panel"><h2>Posibles señales del detalle almacenado</h2><p class="sub">Frases observadas en fichas compatibles cuyo título no tenía señal, y también en oportunidades sin ficha. No son sinónimos confirmados. Revisa las contradicciones antes de probarlas.</p><div id="lab-suggestions"></div></section>
+<section class="panel"><div class="section-head"><div><h2>Oportunidades evaluadas</h2><p class="sub">Abre el detalle para entender el diagnóstico de cada oportunidad.</p></div><span id="lab-count" class="count"></span></div>
+<div class="lab-filters"><label>Buscar por título o código<input type="search" id="lab-query"></label><label>Resultado de referencia<select id="lab-status"><option value="">Todos</option><option value="coincidencia">Coincidencia</option><option value="pendiente_detalle">Pendiente con señal</option><option value="sin_senal">Sin señal</option><option value="no_coincide">No coincide</option><option value="detalle_vacio">Detalle vacío</option><option value="descartada">Descartada</option></select></label></div>
+<div class="table-wrap"><table class="lab-table"><thead><tr><th>Oportunidad</th><th>Región</th><th>Resultado</th><th>Prioridad ref. → prueba</th></tr></thead><tbody id="lab-rows"></tbody></table></div>
+<div class="pager"><button class="secondary" id="lab-prev" type="button">Anterior</button><span id="lab-page" class="sub"></span><button class="secondary" id="lab-next" type="button">Siguiente</button></div></section>
+<section class="panel"><h2>Auditoría de posibles omisiones</h2><p class="sub" id="lab-audit-summary"></p><p class="sub">La muestra estratificada de hasta 30 filas es una revisión dirigida, no una tasa de falsos negativos. La falta de ficha impide confirmar una coincidencia. Las coincidencias por caché ya eran evaluables por el motor.</p><div id="lab-audit"></div></section>
+<p class="footer">Candidatas vigentes almacenadas, no historial ni predicción de alertas futuras. La simulación supone evaluación inmediata, sin cuota, consentimiento, turnos ni cola de entrega. Las consultas paginadas no forman una instantánea transaccional.</p>
+</div></div></div></section></main>
+<dialog id="detail"><div class="drawer-head"><div><p class="overline">Ficha comercial</p><h2 id="detail-title"></h2></div><button class="secondary" id="close-detail">Cerrar</button></div><div id="detail-body"></div></dialog>
+<dialog id="lab-dialog"><div class="drawer-head"><div><p class="overline">Explicación de oportunidad</p><h2 id="lab-dialog-title"></h2></div><button class="secondary" id="lab-close" type="button">Cerrar</button></div><div id="lab-dialog-body"></div></dialog>
+</body></html>
