@@ -253,8 +253,9 @@ def fetch_snapshot(reader,url,key,cap=CAP,clock=None):
     return rows,bool(tail),start,clock()
 
 class Laboratory:
-    def __init__(self,*,real,reader,url,key_provider,catalog_path=None):
+    def __init__(self,*,real,reader,url,key_provider,catalog_path=None,snapshot_provider=None):
         self.real=real;self.reader=reader;self.url=url;self.key_provider=key_provider;self.catalog_path=catalog_path
+        self.snapshot_provider=snapshot_provider
         self._catalog=None;self._snapshot=None;self._loaded=0;self._lock=Lock()
     def catalog(self):
         with self._lock:
@@ -269,7 +270,8 @@ class Laboratory:
         with self._lock:
             if self._snapshot is None or config.get("refresh") or monotonic()-self._loaded>300:
                 if self.real:
-                    self._snapshot=fetch_snapshot(self.reader,self.url,self.key_provider())
+                    self._snapshot=(self.snapshot_provider() if self.snapshot_provider is not None
+                                    else fetch_snapshot(self.reader,self.url,self.key_provider()))
                 else:
                     now=datetime.now(timezone.utc)
                     self._snapshot=demo_rows(now),False,now,now

@@ -107,4 +107,91 @@ class TestRender(unittest.TestCase):
         self.assertEqual(self.valid(path,method="POST",body=b"{}",origin=ORIGIN,CONTENT_TYPE="text/plain")[0],400)
         self.assertEqual(self.valid(path,method="POST",body=b"no json",origin=ORIGIN)[0],400)
 
+    def test_demo_does_not_build_real_source_even_with_credentials(self):
+        factory=Mock(side_effect=AssertionError("No conexión"))
+        app=create_app(dict(SETTINGS,FARO_CLIENTES_DB_PASSWORD="no-usar"),
+                       jwks_factory=self.factory,source_factory=factory)
+        self.assertTrue(json.loads(self.valid("/api/resumen",app=app)[2])["demo"])
+        factory.assert_not_called()
+
+    def test_real_misconfigured_never_falls_back_to_demo(self):
+        config=dict(rubros=[],productos=["pernos"],regiones=[14])
+        for mode in ("real","typo",""):
+            app=create_app(dict(SETTINGS,FARO_PANEL_MODE=mode),
+                           jwks_factory=self.factory,source_factory=Mock(side_effect=RuntimeError("SECRET FICTICIO")))
+            self.assertEqual(self.call("/healthz",app=app)[0],200)
+            self.assertEqual(self.call("/api/resumen",app=app)[0],403)
+            for path in ("/api/resumen","/api/laboratorio/catalogo"):
+                code,_,body=self.valid(path,app=app)
+                self.assertEqual(code,503)
+                self.assertNotIn(b"SECRET",body)
+            self.assertEqual(self.valid("/api/laboratorio/simular",method="POST",
+                                        body=json.dumps(config).encode(),origin=ORIGIN,app=app)[0],503)
+
+    def test_real_mode_authenticated_reads_cache_and_validation(self):
+        from admin_faro import summarize
+        from laboratorio_faro import demo_rows
+        from datetime import datetime,timezone
+        now=datetime.now(timezone.utc)
+        source=Mock()
+        source.summary.return_value=summarize([],[],[],now,feedback_available=False)
+        source.snapshot.return_value=(demo_rows(now),False,now,now)
+        app=create_app(dict(SETTINGS,FARO_PANEL_MODE="real"),jwks_factory=self.factory,
+                       source_factory=Mock(return_value=source))
+        self.assertEqual(self.call("/healthz",app=app)[0],200)
+        self.assertEqual(self.call("/api/resumen",app=app)[0],403)
+        source.summary.assert_not_called()
+        result=json.loads(self.valid("/api/resumen",app=app)[2])
+        self.assertFalse(result["demo"]);self.assertFalse(result["logout_local"])
+        self.assertFalse(result["valoraciones"]["disponible"])
+        self.assertTrue(json.loads(self.valid("/api/laboratorio/catalogo",app=app)[2])["real"])
+        config=dict(rubros=[],productos=["pernos"],regiones=[14])
+        path="/api/laboratorio/simular"
+        def sim(conf,origin=ORIGIN):
+            return self.valid(path,method="POST",body=json.dumps(conf).encode(),origin=origin,app=app)
+        self.assertEqual(sim(config,"https://otro.invalid")[0],403)
+        self.assertEqual(sim(dict(config,regiones=[100]))[0],400)
+        source.snapshot.assert_not_called()
+        for _ in range(2):
+            code,_,body=sim(config)
+            self.assertEqual(code,200,body);self.assertFalse(json.loads(body)["demo"])
+        source.snapshot.assert_called_once()
+        self.assertEqual(sim(dict(config,refresh=True))[0],200)
+        self.assertEqual(source.snapshot.call_count,2)
+        # La caída de una fuente no expone su diagnóstico ni un demo accidental.
+        source.summary.side_effect=ValueError("SECRET DB")
+        self.assertEqual(self.valid("/api/resumen",app=app)[0],503)
+        source.snapshot.side_effect=ValueError("SECRET DB")
+        code,_,body=sim(dict(config,refresh=True));self.assertEqual(code,503)
+        self.assertNotIn(b"SECRET",body)
+
+    def test_simulation_concurrency_is_bounded(self):
+        from threading import Thread, Event
+        from datetime import datetime, timezone
+        from laboratorio_faro import demo_rows
+        entered, release = Event(), Event()
+        now=datetime.now(timezone.utc)
+        source=Mock()
+        def snapshot():
+            entered.set()
+            if not release.wait(3):
+                raise RuntimeError("Timeout fixture")
+            return demo_rows(now),False,now,now
+        source.snapshot.side_effect=snapshot
+        app=create_app(dict(SETTINGS,FARO_PANEL_MODE="real"),jwks_factory=self.factory,
+                       source_factory=Mock(return_value=source))
+        body=json.dumps(dict(rubros=[],productos=["pernos"],regiones=[14])).encode()
+        def sim():
+            return self.valid("/api/laboratorio/simular",method="POST",body=body,origin=ORIGIN,app=app)
+        first=[]
+        thread=Thread(target=lambda:first.append(sim()[0]))
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            self.assertEqual(sim()[0],429)
+        finally:
+            release.set();thread.join(5)
+        self.assertEqual(first,[200])
+        self.assertEqual(sim()[0],200)
+
 if __name__ == "__main__":unittest.main()

@@ -1,16 +1,18 @@
-"""Centro de control FARO en Render: WSGI aislado, sólo demostración.
+"""Centro de control FARO en Render: WSGI aislado, demo o lectura restringida.
 La protección es doble: secreto del proxy y JWT de Cloudflare Access.
-No utiliza credenciales de Supabase ni ejecuta entregas.
+Nunca utiliza service_role ni ejecuta entregas.
 """
 from hmac import compare_digest
 import json
 import os
 from pathlib import Path
 import re
+from threading import Lock
 
 import jwt
 from admin_faro import ASSETS, RADAR, demo_data
 from laboratorio_faro import Laboratory, LabInputError
+from admin_postgres import RestrictedPanel
 
 CATALOG = Path(__file__).resolve().with_name("rubros_faro_v4.json")
 MAX_BODY = 16384
@@ -30,7 +32,7 @@ SECURITY_HEADERS = (
 
 
 def _never(*args, **kwargs):
-    raise RuntimeError("El despliegue demo no consulta fuentes externas")
+    raise RuntimeError("El adaptador REST no está permitido en Render")
 
 
 class Access:
@@ -80,13 +82,29 @@ def _reply(start_response, status, body, content_type="application/json; charset
     return [body]
 
 
-def create_app(settings=None, *, jwks_factory=jwt.PyJWKClient, catalog_path=CATALOG):
-    """Sin configuración válida, el servicio arranca cerrado (salvo healthz)."""
+def create_app(settings=None, *, jwks_factory=jwt.PyJWKClient, catalog_path=CATALOG,
+               source_factory=RestrictedPanel.from_settings):
+    """Sin configuración válida, arranca cerrado. La base nunca se conecta al iniciar."""
+    settings = os.environ if settings is None else settings
     try:
-        access = Access(os.environ if settings is None else settings, jwks_factory)
+        access = Access(settings, jwks_factory)
     except ValueError:
         access = None
-    lab = Laboratory(real=False, reader=_never, url=RADAR, key_provider=_never, catalog_path=catalog_path)
+    mode = settings.get("FARO_PANEL_MODE", "demo")
+    source = None
+    lab = None
+    simulation_lock = Lock()
+    if mode == "demo":
+        lab = Laboratory(real=False, reader=_never, url=RADAR, key_provider=_never, catalog_path=catalog_path)
+    elif mode == "real" and access is not None:
+        try:
+            source = source_factory(settings)
+            lab = Laboratory(real=True, reader=_never, url=RADAR, key_provider=_never,
+                             catalog_path=catalog_path, snapshot_provider=source.snapshot)
+        except Exception:
+            # Fallo cerrado: jamás reemplazar un fallo de la fuente real con datos ficticios.
+            source = None
+    # Una selección inválida tampoco se interpreta como demo.
 
     def app(environ, start_response):
         method = environ.get("REQUEST_METHOD", "")
@@ -100,9 +118,23 @@ def create_app(settings=None, *, jwks_factory=jwt.PyJWKClient, catalog_path=CATA
             filename, mime = ASSET_TYPES[path]
             return _reply(start_response, "200 OK", (ASSETS / filename).read_bytes(), mime)
         if method == "GET" and path == "/api/resumen":
-            return _reply(start_response, "200 OK", demo_data())
+            try:
+                if mode == "demo":
+                    data = demo_data()
+                elif mode == "real" and source is not None:
+                    data = source.summary()
+                else:
+                    raise RuntimeError("Fuente no configurada")
+                # El inicio/cierre de sesión de Render lo gestiona Cloudflare, no /logout local.
+                data["logout_local"] = False
+                return _reply(start_response, "200 OK", data)
+            except Exception:
+                return _reply(start_response, "503 Service Unavailable",
+                              {"error": "No fue posible consultar las fuentes autorizadas"})
         if method == "GET" and path == "/api/laboratorio/catalogo":
             try:
+                if lab is None:
+                    return _reply(start_response, "503 Service Unavailable", {"error": "Fuente no configurada"})
                 return _reply(start_response, "200 OK", lab.options())
             except Exception:
                 return _reply(start_response, "503 Service Unavailable", {"error": "No se pudo cargar el catálogo fijado"})
@@ -117,13 +149,23 @@ def create_app(settings=None, *, jwks_factory=jwt.PyJWKClient, catalog_path=CATA
                 raw = environ["wsgi.input"].read(size)
                 if len(raw) != size:
                     raise ValueError()
-                return _reply(start_response, "200 OK", lab.run(json.loads(raw)))
-            except LabInputError as exc:
-                return _reply(start_response, "400 Bad Request", {"error": str(exc)})
+                config = json.loads(raw)
             except (ValueError, UnicodeError):
                 return _reply(start_response, "400 Bad Request", {"error": "Solicitud inválida"})
+            if lab is None:
+                return _reply(start_response, "503 Service Unavailable", {"error": "Fuente no configurada"})
+            # Render Free dispone de CPU limitada. No ejecutar dos simulaciones a la vez,
+            # ni formar una cola de trabajo en memoria. El resumen sigue independiente.
+            if not simulation_lock.acquire(blocking=False):
+                return _reply(start_response, "429 Too Many Requests", {"error": "Ya hay una simulación en curso"})
+            try:
+                return _reply(start_response, "200 OK", lab.run(config))
+            except LabInputError as exc:
+                return _reply(start_response, "400 Bad Request", {"error": str(exc)})
             except Exception:
                 return _reply(start_response, "503 Service Unavailable", {"error": "No fue posible simular la muestra"})
+            finally:
+                simulation_lock.release()
         return _reply(start_response, "404 Not Found", {"error": "No disponible"})
 
     return app

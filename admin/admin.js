@@ -48,7 +48,7 @@ function metric(container,title,n,total){
  const bar=make("progress",null,"bar");bar.max=Math.max(1,total);bar.value=n;bar.setAttribute("aria-label",title);container.append(bar);
 }
 function render(){
- $("mode").textContent=data.demo?"Demostración":"Privado · Solo lectura";$("logout").hidden=data.demo;
+ $("mode").textContent=data.demo?"Demostración":"Privado · Solo lectura";$("logout").hidden=data.demo||data.logout_local===false;
  $("updated").textContent="Actualizado "+date(data.actualizado_at)+" · Chile";
  $("notice").hidden=!data.demo&&!Object.values(data.limites).some(Boolean);
  $("notice").textContent=data.demo?"Datos ficticios para probar el panel. No hay conexión a Supabase.":"Se alcanzó el límite de filas; los totales son parciales.";
@@ -71,7 +71,7 @@ async function refresh(){
  $("refresh").disabled=true;$("error").hidden=true;
  try{const response=await fetch("/api/resumen",{cache:"no-store"});if(response.status===401){location.assign("/login");return}if(!response.ok)throw Error();
  data=await response.json();render();
- }catch{$("error").hidden=false;$("error").textContent="No pudimos cargar los datos. Revisa las credenciales o la conexión local e inténtalo nuevamente.";}
+ }catch{$("error").hidden=false;$("error").textContent="No pudimos cargar los datos. Revisa la conexión o la configuración del servicio e inténtalo nuevamente.";}
  finally{$("refresh").disabled=false}
 }
 for(const id of ["query","state","plan"])$(id).addEventListener(id==="query"?"input":"change",()=>{if(data)renderClients()});

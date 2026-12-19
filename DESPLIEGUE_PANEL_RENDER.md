@@ -1,9 +1,12 @@
-# Centro de Control FARO — despliegue privado de demostración
+# Centro de Control FARO — despliegue privado (demo y lectura restringida)
 
-**Sólo desarrollo.** El servidor de Render no tiene modo real: usa los datos ficticios
-existentes, el catálogo v4 fijado por el motor y la lógica del Laboratorio sin cambios.
-No utiliza claves de Supabase, ticket ChileCompra, SMTP ni Resend. No se ejecuta SQL.
-El panel local `admin_faro.py` conserva su configuración y no se expone directamente.
+**Modo demostración por defecto.** El backend de Render conserva los datos ficticios
+existentes, el catálogo v4 fijado por el motor y la lógica del Laboratorio.
+El modo real se prepara en desarrollo; sólo consulta PostgreSQL con los roles privados
+creados y verificados el 19-12-2026. No utiliza claves REST de Supabase, service_role,
+ticket ChileCompra, SMTP ni Resend. El panel local `admin_faro.py` conserva su configuración
+y no se expone directamente. **No habilitar conexiones reales ni cambiar Render sin
+aprobación de la administradora.**
 
 ## 1. Pruebas y rama
 
@@ -15,7 +18,7 @@ No ejecutar `git add .`. La entrada de `.gitattributes` impide transformar bytes
 En Windows, para verificar el código sin arrancar Gunicorn:
 
 ```powershell
-python -m pip install "PyJWT[crypto]>=2.13,<3" "cryptography>=50.0,<51"
+python -m pip install "PyJWT[crypto]>=2.13,<3" "cryptography>=50.0,<51" "psycopg[binary]==3.3.10"
 python -m unittest discover -s tests_render -v
 node --test tests_render/worker.test.mjs
 python -m unittest -v test_laboratorio_faro.py
@@ -38,7 +41,8 @@ Cuando la rama esté publicada: New > Web Service > repositorio `fap`.
 - Build Command: `pip install -r requirements-render.txt`
 - Start Command: `gunicorn admin_render:application --bind 0.0.0.0:$PORT --workers 1 --threads 2 --timeout 120`
 - Instance Type: Free; Auto-Deploy: Off; Health Check Path: `/healthz`.
-- No claves de las bases ni otros secretos operativos. No introducir un medio de pago.
+- En modo demo, no claves de las bases ni otros secretos operativos. No introducir un medio de pago.
+- `FARO_PANEL_MODE=demo` (también es el valor predeterminado si falta la variable).
 
 El servicio arranca en modo cerrado aunque falten los ajustes de Access; únicamente
 `GET /healthz` devuelve `{"status":"ok"}`. GET `/` y todas las API del panel deben dar 403
@@ -79,7 +83,7 @@ Después de configurar ambos servicios, limpiar la variable y el portapapeles:
 
 ```powershell
 Remove-Variable proxySecret
-Set-Clipboard -Value ""
+Set-Clipboard -Value " "
 ```
 
 El backend exige firma RS256, emisor, audiencia, caducidad, correo y secreto de proxy.
@@ -95,12 +99,83 @@ No expone claves o datos a peticiones no autenticadas. Usar exclusivamente la UR
 - Medir CPU, respuesta y arranque en frío realmente en Render y Worker.
 - Si no se recibe JWT, verificar la configuración; no relajar las comprobaciones para hacerlo funcionar.
 
-El modo real requiere una etapa posterior con credenciales de lectura de alcance mínimo,
-pruebas de seguridad desplegadas, revisión de presupuestos y decisión explícita de la usuaria.
-No se suben cambios de motores, migraciones SQL ni feedback en esta etapa.
+## 5. Modo real preparado — NO activar todavía
+
+Las migraciones de Supabase ya se aplicaron en los proyectos correctos, sin LOGIN:
+- FARO: `20261219074053_faro_panel_clientes_rol_restringido`, rol `faro_panel_clientes_ro`.
+- radar_faro: `20261219074115_faro_panel_radar_roles_restringidos`, rol `faro_panel_radar_ro`.
+- El propietario técnico `faro_panel_candidatos_owner` permanece NOLOGIN siempre.
+- Reutilizar el ZIP anterior `FARO_roles_restringidos_propuesta.zip` para fixtures y reversión;
+  no ejecutar de nuevo las migraciones en Supabase.
+
+La implementación de `admin_postgres.py` utiliza psycopg, columnas explícitas y
+parámetros SQL. Cada lectura abre una conexión con TLS `verify-full`, puerto 5432,
+transacción READ ONLY/REPEATABLE READ, verifica current_user, session_user, RLS y cierra
+la conexión antes de devolver datos. El resumen limita clientes a 1.000 y alertas a
+10.000 de los últimos 30 días; el Laboratorio conserva su tope de 5.000, páginas de
+hasta 200 por id y caché de 5 minutos. Su única fuente de oportunidades es
+`faro_panel.leer_candidatos`. El feedback figura como no habilitado.
+El presupuesto de lectura es 40 segundos por operación y las consultas individuales
+tienen plazo de hasta 15 segundos; no hay reintentos automáticos. La simulación
+concurrente se rechaza (429) en lugar de saturar CPU. El presupuesto no equivale a
+una garantía del tiempo total de respuesta en Render Free; medir con datos reales.
+
+**Sólo después de autorizar la habilitación de los dos LOGIN**, crear contraseñas
+al azar distintas de 43–128 caracteres URL-safe, diferentes al secreto de proxy.
+No pegar contraseñas en el chat, la URL, los comandos de Git ni las capturas.
+En Supabase Connect obtener el host de cada proyecto (Session pooler, puerto
+5432; no usar el pooler de transacciones de puerto 6543). Descargar el certificado
+CA de cada proyecto desde Database Settings. La aplicación deriva el usuario
+exacto de cada host, sin posibilidad de usar postgres ni service_role. También
+admite conexión directa a `db.<ref>.supabase.co` si la red dispone de IPv6; no
+comprar el add-on IPv4. Guardar las CA como Secret Files en Render.
+
+| Variable en Render | Valor previsto (sin secretos aquí) |
+| --- | --- |
+| FARO_PANEL_MODE | `demo` hasta terminar la preparación, luego `real` |
+| FARO_CLIENTES_DB_HOST | Host del Session pooler de FARO, sin URL, puerto ni usuario |
+| FARO_CLIENTES_DB_PASSWORD | Contraseña del rol `faro_panel_clientes_ro` |
+| FARO_CLIENTES_DB_CA | Ruta de archivo CA, p. ej. `/etc/secrets/faro-clientes-ca.crt` |
+| FARO_RADAR_DB_HOST | Host del Session pooler de radar_faro, sin URL, puerto ni usuario |
+| FARO_RADAR_DB_PASSWORD | Contraseña distinta del rol `faro_panel_radar_ro` |
+| FARO_RADAR_DB_CA | Ruta de archivo CA, p. ej. `/etc/secrets/faro-radar-ca.crt` |
+
+**Fallos cerrados:** `real` sin configuración correcta, error de DB, identidad no
+conservada por el pooler, certificado inválido o modo desconocido => HTTP 503 en
+las rutas de datos correspondientes. Jamás se sustituye silenciosamente por demo.
+No cambiar `sslmode`, roles ni comprobaciones para evitar un fallo.
+`/healthz` continúa devolviendo estado genérico, no consulta ninguna base.
+El botón de cierre de sesión local se oculta bajo Cloudflare Access; el usuario
+cierra la sesión allí. No se crean claves, migraciones ni tablas aquí.
+
+### Verificación antes del despliegue real
+
+- Ejecutar los tests de la sección 1, incluidas las pruebas de conexión y modo real.
+- Para reproducir el ensayo local integrado, descomprimir el ZIP anterior en
+  `roles_faro`. En Linux con PostgreSQL 16+ (initdb, pg_ctl, psql), OpenSSL, Python,
+  sin root y con psycopg instalado, ejecutar:
+  `python tests_render/probar_postgres_local.py /ruta/a/roles_faro`.
+  Puede configurarse `PG_BINDIR` si no están en PATH. Levanta dos clústeres temporales
+  en loopback, crea roles con contraseñas de ensayo y un terminador TLS local
+  (el tramo local puente-clúster no usa TLS), prueba WSGI/SQL y rechazo de hostname
+  incorrecto, y borra todo. No usa ni alcanza hosts de producción.
+- Desplegar primero con modo demo y verificar el mismo panel y Cloudflare.
+- Con los dos LOGIN autorizados y las variables completas, verificar desde Render
+  las conexiones por separado, TLS, identidad de sesión, RLS, latencia, paridad con
+  el motor y que la vista original no sea accesible por el rol de aplicación.
+- Sólo tras aprobar esas pruebas, cambiar `FARO_PANEL_MODE` a `real`; no activar
+  envíos, reservas de cuotas, feedback ni workflows. Usar la misma URL protegida.
+- Para volver inmediatamente al comportamiento anterior, cambiar a `demo` y
+  desplegar manualmente; después, si se autoriza, retirar las contraseñas y
+  deshabilitar LOGIN. No utilizar los scripts de rollback de esquema sin revisión.
+- Auto-deploy debe permanecer Off. No fusionar main en esta etapa.
 
 Documentación oficial consultada:
 - https://render.com/docs/web-services
 - https://render.com/docs/free
 - https://developers.cloudflare.com/workers/configuration/cloudflare-access/
 - https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/
+
+- https://supabase.com/docs/guides/database/connecting-to-postgres
+- https://supabase.com/docs/guides/database/psql
+- https://render.com/docs/configure-environment-variables
