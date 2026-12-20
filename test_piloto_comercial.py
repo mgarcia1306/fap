@@ -72,6 +72,40 @@ class PerfilesFormulario(unittest.TestCase):
         self.assertEqual({p["Content-ID"] for p in m.walk() if p["Content-ID"]},
                          {"<logo_header>","<faro_footer>"})
 
+    def test_impresion_correo_dimensiones_intrinsecas_y_atributos(self):
+        from html.parser import HTMLParser
+        import struct
+        import re
+        class Imagenes(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.img=[]
+            def handle_starttag(self,tag,attrs):
+                if tag=="img":
+                    self.img.append(dict(attrs))
+        f=dict(codigo="FICTICIA",titulo="Cemento",region_codigo=14,fecha_cierre="2030-12-01",convocatoria=1)
+        correo=preparar_correo("Prueba",[f])
+        html=correo.get_body(preferencelist=("html",)).get_content()
+        # Simula la pérdida de la hoja de estilos en la impresión de correo.
+        sin_css=re.sub(r"<style\b[^>]*>.*?</style>","",html,flags=re.S|re.I)
+        parser=Imagenes()
+        parser.feed(sin_css)
+        self.assertEqual([(im["src"],im["width"],im["height"]) for im in parser.img],
+            [("cid:logo_header","180","98"),("cid:faro_footer","45","22")])
+        for im in parser.img:
+            self.assertIn("width:"+im["width"]+"px",im["style"])
+        partes={p["Content-ID"]:p for p in correo.walk() if p["Content-ID"]}
+        for cid,maximo in (("<logo_header>",(240,131)),("<faro_footer>",(90,45))):
+            png=partes[cid].get_payload(decode=True)
+            self.assertEqual(png[:8],b"\x89PNG\r\n\x1a\n")
+            ancho,alto=struct.unpack(">II",png[16:24])
+            self.assertLessEqual(ancho,maximo[0])
+            self.assertLessEqual(alto,maximo[1])
+        self.assertIn('class="faro-opportunity" style=',sin_css)
+        self.assertIn("Cemento",sin_css)
+        self.assertIn("Abrir ficha en Mercado Público",sin_css)
+        self.assertIn("oportunidades.xlsx",[p.get_filename() for p in correo.iter_attachments()])
+
     def test_consentimiento_activacion_y_vigencia(self):
         for valores in (dict(acepta_alertas=None),dict(acepta_terminos=False),
                         dict(estado="pendiente"),dict(estado="inactivo"),dict(cobertura_tipo=None),

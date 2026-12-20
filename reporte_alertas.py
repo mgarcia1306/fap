@@ -84,13 +84,13 @@ def preparar_correo(cliente, filas, plantilla=None):
             hoja.cell(hoja.max_row,columna).number_format = 'dd-mm-yyyy hh:mm'
         cierre = fecha_local(fila["fecha_cierre"])
         tarjetas[fila["region_codigo"]].append(
-            f'<p><strong>{mostrar(fila["titulo"])}</strong><br>{mostrar(fila["codigo"])} · '
+            f'<p class="faro-opportunity" style="margin:0 0 12px;padding:0 0 10px;border-bottom:1px solid #dce7ef;line-height:1.45;break-inside:avoid;page-break-inside:avoid;"><strong style="color:#000f31;">{mostrar(fila["titulo"])}</strong><br>{mostrar(fila["codigo"])} · '
             f'{mostrar(fila.get("organismo"))}<br>Monto: {mostrar(fila.get("monto"))} '
             f'{mostrar(fila.get("moneda"))}<br>Cierre en Chile: {mostrar(cierre)}<br>'
             f'Convocatoria: {mostrar(fila["convocatoria"])} · Participantes: '
             f'{mostrar(fila.get("proveedores_participantes"))}<br>'
             f'{resumen}{mostrar(ubicacion(fila))}<br>'
-            f'<a href="{escape(link.hyperlink.target, quote=True)}">Abrir ficha en Mercado Público</a></p>'
+            f'<a href="{escape(link.hyperlink.target, quote=True)}" style="color:#1d4c8c;text-decoration:underline;">Abrir ficha en Mercado Público</a></p>'
         )
         hoja.row_dimensions[hoja.max_row].height = 115
     for columna, ancho in zip("ABCDEFGHIJKLM",(23,45,18,30,12,18,36,22,13,24,22,48,62)):
@@ -109,9 +109,9 @@ def preparar_correo(cliente, filas, plantilla=None):
                        region=", ".join(sorted({str(f["region_codigo"]) for f in filas})))
         html = Path(plantilla).read_text(encoding="utf-8")
         html = re.sub(r"\{\{(\w+)\}\}",lambda m:escape(str(valores[m[1]])),html)
-        detalle = [f'<p>Informe del {datetime.now(zona):%d-%m-%Y}</p>']
+        detalle = [f'<p style="margin:14px 0 10px;color:#596471;font-size:12px;">Informe del {datetime.now(zona):%d-%m-%Y}</p>']
         for region, items in sorted(tarjetas.items()):
-            detalle.append(f'<h3>Región {mostrar(region)} · {len(items)} oportunidades</h3>')
+            detalle.append(f'<h3 style="color:#000f31;font-size:16px;line-height:1.3;margin:14px 0 8px;break-after:avoid;page-break-after:avoid;">Región {mostrar(region)} · {len(items)} oportunidades</h3>')
             detalle.extend(items)
         html = html.replace("<!-- oportunidades -->", "".join(detalle))
         mensaje.add_alternative(html,subtype="html")

@@ -157,3 +157,7 @@ No fusionar ni ejecutar en producción sin autorización. Para validar:
 `python -m unittest discover -v`. El pin inmutable del catálogo y su SHA-256
 se cambian juntos. Para revertir, revertir el cambio completo del motor
 (incluido el pin), no alterar la cola ni revertir registros de clientes.
+
+## Impresión del correo (20-12-2026)
+
+La plantilla de alertas utiliza estilos en línea y bloques fluidos (sin tablas que encierren todo el contenido), con dimensiones HTML explícitas para ambas imágenes CID. Las imágenes de `templates/` se optimizan físicamente (cabecera a 240 px y pie a 90 px) para que no ocupen la página si el cliente de correo elimina estilos o atributos. Los originales de mayor resolución no se requieren en el reporte. El archivo Excel y los datos comerciales se mantienen. La prueba automatizada elimina la hoja CSS y comprueba dimensiones intrínsecas, atributos HTML, enlace y adjunto. La vista de impresión exacta de cada cliente debe comprobarse con un correo real; no se garantiza que Gmail mantenga los saltos de página.
