@@ -39,7 +39,7 @@ El modo programado recalcula las reservas pendientes elegibles y modifica única
 
 Bestia 2 lee exclusivamente `public.clientes` del proyecto **FARO**
 (`hgffemxgrfpmavwrijwf`) por GET al API REST. Usa la clave primaria
-`rut_empresa` como identificador y pagina por esa clave. La evaluación general omite correo, teléfono y persona de contacto. El piloto identifica los dos correos mediante huellas y carga el contacto de cada destinatario permitido. **radar_faro** (`kqoxbbhazxlnqifzvfzh`) conserva oportunidades,
+`rut_empresa` como identificador y pagina por esa clave. La evaluación general omite correo, teléfono y persona de contacto. El piloto autoriza únicamente los dos correos mediante huellas, pero identifica y pagina clientes por `rut_empresa`; varios RUT pueden compartir un correo sin compartir sus alertas. **radar_faro** (`kqoxbbhazxlnqifzvfzh`) conserva oportunidades,
 reservas, caché y cola de alertas. La aplicación relaciona ambos proyectos mediante
 el identificador en la cola. La cola usa una clave que distingue reaperturas.
 
@@ -125,7 +125,7 @@ La ejecución 49203972697 verificó la credencial en el runner con dos perfiles 
 
 ## Entrega a dos perfiles
 
-Las dos huellas SHA-256 autorizadas en entrega_piloto.py coinciden con las de faro-web. Se descartan alias y terceros. FARO_PILOT_EMAIL y SMTP_USER mantienen el buzón original de FARO. La segunda dirección procede de public.clientes del proyecto FARO y se valida por su huella antes de consultar el perfil completo. La activación, el consentimiento, la prueba vigente y la cobertura son individuales. La ausencia de una segunda alta no bloquea el primer perfil.
+Las dos huellas SHA-256 autorizadas en entrega_piloto.py coinciden con las de faro-web. Se descartan alias y terceros. FARO_PILOT_EMAIL y SMTP_USER mantienen el buzón original de FARO. Las direcciones proceden de public.clientes del proyecto FARO y se validan por su huella antes de consultar el perfil completo por RUT. La protección del perfil ficticio original (empresa y cobertura) se vincula a su RUT. La activación, el consentimiento, la prueba vigente y la cobertura son individuales. La ausencia de una segunda alta no bloquea el primer perfil.
 
 En Actions elegir **FARO - Piloto comercial**, marcar entrega_piloto y seleccionar el modo.
 
@@ -133,7 +133,7 @@ En Actions elegir **FARO - Piloto comercial**, marcar entrega_piloto y seleccion
 - **entregar** usa únicamente la caché vigente compartida. Cada cliente recibe un mensaje independiente y un Excel con sus coincidencias.
 - **completo** combina ambas operaciones en ese orden.
 
-La clave única combina cliente, oportunidad, llamado y reapertura. Solo se reservan alertas pendientes. Se revalida cada destinatario antes de transmitir y se cambia la reserva a incierta antes de DATA. Ante interrupciones, verificar el estado de ese cliente antes de cualquier intervención manual. La aceptación de Gmail queda registrada por separado de la recepción. La comprobación IMAP se limita al mensaje enviado al propio buzón de FARO. El segundo buzón confirma su recepción de manera independiente.
+La clave única combina cliente, oportunidad, llamado y reapertura. Solo se reservan alertas pendientes. Se relee cada cliente por RUT y se comprueba que su correo autorizado y su perfil continúen siendo los mismos antes de transmitir y se cambia la reserva a incierta antes de DATA. Ante interrupciones, verificar el estado de ese cliente antes de cualquier intervención manual. La aceptación de Gmail queda registrada por separado de la recepción. La comprobación IMAP se limita al mensaje enviado al propio buzón de FARO. El segundo buzón confirma su recepción de manera independiente.
 
 ## Candidato de desarrollo: términos alternativos de rubro v4 (18-12-2026)
 

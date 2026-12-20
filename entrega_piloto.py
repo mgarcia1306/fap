@@ -19,6 +19,8 @@ SEGUNDO_SHA256 = "017035a8332236a45482f99ba9d7fd3dbce705ad4cd6e313677a40dd6a3720
 PERMITIDOS = (DESTINO_SHA256, SEGUNDO_SHA256)
 ORIGEN = "faro.radar@gmail.com"
 EMPRESA = "FARO TEST — Servicios Ambientales"
+# La protección del perfil ficticio original identifica su RUT, no su buzón.
+RUT_ORIGINAL_SHA256 = "3d1aaeae77f942decbfdd9cdbc2e9ee1f6bfee61742dc0033a21ed01a88bd640"
 
 
 def huella_destino(correo):
@@ -33,13 +35,15 @@ def destinatario(correo=None):
     return correo
 
 
-def perfil_piloto(correo=None, planes=None):
+def perfil_piloto(rut, correo=None, planes=None):
     destino = destinatario(correo)
+    if not isinstance(rut,str) or not rut:
+        raise ValueError("Identificador de cliente inválido")
     filas = pagina_clientes(dict(select=COLUMNAS+",contacto,correo,nombre_empresa",
-                                 correo="eq."+destino, limit=2))
+                                 rut_empresa="eq."+rut, limit=2))
     if not filas:
         return None
-    if len(filas) != 1 or filas[0]["correo"] != destino:
+    if len(filas) != 1 or filas[0]["rut_empresa"] != rut or filas[0]["correo"] != destino:
         raise ValueError("Perfil de prueba ambiguo")
     # Releer también el horario del plan en la comprobación previa a SMTP.
     if planes is None:
@@ -47,7 +51,8 @@ def perfil_piloto(correo=None, planes=None):
     perfil = perfil_comercial(filas[0], datetime.now(timezone.utc), planes)
     if not perfil or perfil["plan"] != "prueba":
         return None
-    if destino == ORIGEN and (filas[0]["nombre_empresa"] != EMPRESA or set(perfil["regiones"]) != {5,13}):
+    if huella_destino(rut) == RUT_ORIGINAL_SHA256 and (destino != ORIGEN or
+            filas[0]["nombre_empresa"] != EMPRESA or set(perfil["regiones"]) != {5,13}):
         raise ValueError("Cambió el perfil original")
     return aplicar_catalogo(perfil), filas[0]["contacto"]
 
@@ -56,29 +61,31 @@ def perfiles_piloto():
     # El segundo correo nunca se publica en el código ni en el registro de Actions.
     if destinatario() != ORIGEN:
         raise ValueError("Configuración de piloto incorrecta")
-    destinos = {}
-    params = dict(select="correo", estado="ilike.activo", acepta_alertas="is.true",
+    clientes = {}
+    params = dict(select="rut_empresa,correo", estado="ilike.activo", acepta_alertas="is.true",
                   acepta_terminos="is.true", correo="like.*@gmail.com", order="rut_empresa.asc",
-                  limit=200, offset=0)
+                  limit=200)
     while True:
         pagina = pagina_clientes(params.copy())
         for fila in pagina:
             huella = huella_destino(fila.get("correo"))
             if huella in PERMITIDOS:
-                if huella in destinos:
-                    raise ValueError("Destinatario ambiguo")
-                destinos[huella] = fila["correo"]
+                rut = fila.get("rut_empresa")
+                if not isinstance(rut,str) or not rut or rut in clientes:
+                    raise ValueError("Identificador de cliente inválido o duplicado")
+                clientes[rut] = fila["correo"]
         if len(pagina) < params["limit"]:
             break
-        params["offset"] += len(pagina)
+        siguiente = "gt."+pagina[-1]["rut_empresa"]
+        if siguiente == params.get("rut_empresa"):
+            raise ValueError("Paginación de clientes sin avance")
+        params["rut_empresa"] = siguiente
     planes = cargar_planes()
     pilotos = []
-    for huella in PERMITIDOS:
-        if huella in destinos:
-            destino = destinos[huella]
-            datos = perfil_piloto(destino,planes)
-            if datos:
-                pilotos.append((*datos,destino))
+    for rut,destino in clientes.items():
+        datos = perfil_piloto(rut,destino,planes)
+        if datos:
+            pilotos.append((*datos,destino))
     if len({p["id"] for p,_,_ in pilotos}) != len(pilotos):
         raise ValueError("Cliente duplicado")
     return pilotos
@@ -180,7 +187,7 @@ def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None, programa
     try:
         mensaje = preparar_correo(contacto,filas)
         mensaje["From"], mensaje["To"], mensaje["Message-ID"] = ORIGEN, destino, lote
-        vigente = perfil_piloto(destino)
+        vigente = perfil_piloto(perfil["id"],destino)
         if (vigente != (perfil,contacto) or not vigentes_en_radar(db,filas)
                 or any(fecha_chile(f["fecha_cierre"]) <= datetime.now(timezone.utc) for f in filas)):
             raise RuntimeError("Cambió la vigencia antes del envío")
@@ -263,9 +270,8 @@ def despachar(db,pilotos,perfiles,programado):
     errores = 0
     with etapa("cache_entrega"):
         compartidas = [f for f in candidatos(db,perfiles=perfiles,solo_cache=True) if f.get("productos_solicitados")]
-    for perfil,contacto,correo in pilotos:
+    for numero,(perfil,contacto,correo) in enumerate(pilotos,1):
         destino = destinatario(correo)
-        numero = PERMITIDOS.index(huella_destino(destino))+1
         try:
             elegidas = listas_para_entrega(db,perfil,compartidas,datetime.now(timezone.utc)) if programado else compartidas
             if not any(evaluar(perfil,f,f) for f in elegidas):
