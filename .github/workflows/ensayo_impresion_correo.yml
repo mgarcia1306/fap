@@ -1,0 +1,60 @@
+name: FARO - Ensayo aislado de impresion
+on:
+  push:
+    branches:
+      - diagnostico/impresion-correo-20261220
+    paths:
+      - .github/workflows/ensayo_impresion_correo.yml
+permissions:
+  contents: read
+jobs:
+  envio:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install openpyxl==3.1.5
+      - name: Enviar un unico correo ficticio al buzon autorizado
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          FARO_PILOT_EMAIL: ${{ secrets.FARO_PILOT_EMAIL }}
+        run: |
+          python - <<'PY'
+          import os, ssl, smtplib
+          from email.utils import make_msgid
+          from entrega_piloto import ORIGEN, destinatario, confirmar_recepcion
+          from reporte_alertas import preparar_correo
+          assert ORIGEN == "faro.radar@gmail.com"
+          assert destinatario() == ORIGEN == os.environ["SMTP_USER"]
+          filas = []
+          ejemplos = [
+              ("Insumos y artículos de oficina (ejemplo)", 13),
+              ("Servicio de mantenimiento de aire acondicionado (ejemplo)", 5),
+              ("Equipamiento para el trabajo en terreno (ejemplo)", 5),
+              ("Licencias de software y soporte (ejemplo)", 13),
+          ]
+          for i, (titulo, region) in enumerate(ejemplos, 1):
+              producto = {"nombre": titulo}
+              filas.append(dict(codigo=f"FICTICIA-{i}", titulo=titulo, region_codigo=region,
+                fecha_cierre="2026-12-28T15:00:00", convocatoria=1, organismo="Organismo ficticio",
+                monto=1500000, moneda="CLP", proveedores_participantes=2,
+                productos_solicitados=[producto], coincidentes=[producto],
+                direccion_entrega="Dirección ficticia, solo para ensayo de impresión"))
+          mensaje = preparar_correo("Mónica — prueba de impresión", filas)
+          mensaje.replace_header("Subject", "[PRUEBA DE IMPRESIÓN] FARO | Oportunidades de Compra Ágil")
+          mensaje["From"] = ORIGEN
+          mensaje["To"] = ORIGEN
+          mensaje["Message-ID"] = make_msgid(domain="gmail.com")
+          with smtplib.SMTP_SSL("smtp.gmail.com",465,context=ssl.create_default_context(),timeout=30) as smtp:
+              smtp.login(ORIGEN,os.environ["SMTP_PASSWORD"])
+              rechazados = smtp.send_message(mensaje, from_addr=ORIGEN, to_addrs=[ORIGEN])
+              if rechazados:
+                  raise RuntimeError("SMTP rechazó el mensaje")
+          print("SMTP aceptó el correo de prueba.")
+          print("Recepción INBOX:", confirmar_recepcion(mensaje["Message-ID"]))
+          PY
