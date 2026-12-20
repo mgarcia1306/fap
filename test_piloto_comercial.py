@@ -312,10 +312,12 @@ class PilotoCompartido(unittest.TestCase):
             self.assertEqual(len(perfiles_piloto()),1)
             perfiles[1]["estado"]="activo"
             self.assertEqual([p["id"] for p,_,_ in perfiles_piloto()],["uno","dos"])
-            perfiles.append(cliente(segundo,"tres","activo"))
+            perfiles.append(dict(cliente(segundo,"tres","activo"),plan="pro"))
             self.assertEqual([p["id"] for p,_,_ in perfiles_piloto()],["uno","dos","tres"])
-            perfiles.append(cliente(ORIGEN,"cuatro","activo"))
-            self.assertEqual(len(perfiles_piloto()),4)
+            perfiles.append(dict(cliente(ORIGEN,"cuatro","activo"),plan="premium"))
+            elegibles=perfiles_piloto()
+            self.assertEqual([p["plan"] for p,_,_ in elegibles],["prueba","prueba","pro","premium"])
+            self.assertEqual(elegibles[-1][0]["horarios"],None)
             perfiles.append(perfiles[1])
             with self.assertRaises(ValueError):
                 perfiles_piloto()
@@ -362,7 +364,7 @@ class EntregaAutomatica(unittest.TestCase):
         f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2030-12-01T12:00:00Z",
                region_codigo=5,elegible_alerta=True,version="abc",productos_solicitados=[dict(nombre="aseo")])
         db=Mock()
-        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,disponible_at="2026-11-30T12:00:00Z")]
+        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,plan="prueba",disponible_at="2026-11-30T12:00:00Z")]
         self.assertEqual(listas_para_entrega(db,p,[f,dict(f,reapertura_id=0),dict(f,convocatoria="2")],AHORA),[f])
         self.assertIn("disponible_at",db.request.call_args.kwargs["params"]["select"])
         db.request.return_value=[dict(f,version="otra")]
@@ -384,7 +386,7 @@ class EntregaAutomatica(unittest.TestCase):
         f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2099-12-01T12:00:00Z",
                region_codigo=5,elegible_alerta=True,version="abc",productos_solicitados=[dict(nombre="aseo")])
         db=Mock()
-        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,disponible_at="2026-11-30T12:00:00Z")]
+        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,plan="prueba",disponible_at="2026-11-30T12:00:00Z")]
         with patch("entrega_piloto.run",return_value={"errores":0,"coincidencias":0}) as motor, \
              patch("entrega_piloto.candidatos",return_value=[f]), patch("smtplib.SMTP_SSL"), \
              patch("entrega_piloto.entregar",return_value="sin oportunidades nuevas") as enviar, \
@@ -439,7 +441,7 @@ class HorariosDinamicos(unittest.TestCase):
         f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2026-12-01T03:00:00Z",
                region_codigo=5,elegible_alerta=True,productos_solicitados=[dict(nombre="aseo")])
         antes=datetime(2026,11,30,22,tzinfo=CHILE)
-        cola=dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,disponible_at="2026-12-01T12:00:00Z")
+        cola=dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,plan="prueba",disponible_at="2026-12-01T12:00:00Z")
         db=Mock()
         db.request.side_effect=[[cola],[cola]]
         self.assertEqual(listas_para_entrega(db,p,[f],antes),[])
@@ -453,6 +455,128 @@ class HorariosDinamicos(unittest.TestCase):
         self.assertEqual(db.request.call_count,3)
         db.request.side_effect=[[dict(cola,disponible_at="2026-12-01T04:00:00Z")]]
         self.assertEqual(listas_para_entrega(db,p,[f],datetime(2026,12,1,1,12,tzinfo=CHILE)),[f])
+
+    def test_cambio_de_plan_conserva_identidad_y_recalcula_turno(self):
+        from entrega_piloto import listas_para_entrega
+        ahora=datetime(2026,12,20,1,55,tzinfo=CHILE)
+        perfil=dict(id="demo",plan="pro",activo=True,horarios=(time(8),time(17)),
+                    regiones=[5],terminos=["aseo"])
+        f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2099-12-20T18:00:00Z",
+               region_codigo=5,elegible_alerta=True,productos_solicitados=[dict(nombre="aseo")])
+        reserva=dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,plan="prueba",
+                     disponible_at="2026-12-20T12:00:00Z",estado_entrega="pendiente")
+        def consulta(tabla,method="GET",params=None,data=None,prefer=None):
+            self.assertEqual(tabla,"faro_alertas")
+            self.assertEqual(params["cliente_id"],"eq.demo")
+            self.assertEqual(params["estado_entrega"],"eq.pendiente")
+            if reserva["estado_entrega"]!="pendiente":
+                return []
+            if method=="GET":
+                self.assertNotIn("plan",params)
+            else:
+                self.assertEqual(method,"PATCH")
+                self.assertEqual(params["plan"],"eq."+reserva["plan"])
+                self.assertEqual(params["oportunidad_id"],"eq.42")
+                self.assertEqual(params["convocatoria"],"eq.1")
+                self.assertEqual(params["reapertura_id"],"eq.8")
+                self.assertEqual(params["disponible_at"],"eq."+reserva["disponible_at"])
+                self.assertNotIn("estado_entrega",data)
+                reserva.update(data)
+            return [reserva.copy()]
+        db=Mock()
+        db.request.side_effect=consulta
+        self.assertEqual(listas_para_entrega(db,perfil,[f],ahora),[])
+        self.assertEqual(reserva["plan"],"pro")
+        self.assertEqual(reserva["disponible_at"],"2026-12-20T08:00:00-03:00")
+        self.assertEqual(listas_para_entrega(db,perfil,[f],datetime(2026,12,20,8,1,tzinfo=CHILE)),[f])
+        # La mejora a Premium libera la reserva ahora, sin crear una segunda.
+        premium=dict(perfil,plan="premium",horarios=None)
+        self.assertEqual(listas_para_entrega(db,premium,[f],ahora),[f])
+        self.assertEqual(reserva["plan"],"premium")
+        self.assertEqual(reserva["disponible_at"],ahora.isoformat())
+        # Si baja de plan, se recalcula al próximo turno, no al inmediato anterior.
+        gratuito=dict(perfil,plan="prueba",horarios=(time(9),))
+        self.assertEqual(listas_para_entrega(db,gratuito,[f],ahora),[])
+        self.assertEqual(reserva["plan"],"prueba")
+        self.assertEqual(reserva["disponible_at"],"2026-12-20T09:00:00-03:00")
+        # No se recuperan entregas ya transmitidas, inciertas, fallidas ni preparadas.
+        for estado in ("aceptada","incierta","fallida","preparada"):
+            reserva["estado_entrega"]=estado
+            db.request.reset_mock()
+            self.assertEqual(listas_para_entrega(db,premium,[f],ahora),[])
+            db.request.assert_called_once()
+            self.assertEqual(reserva["plan"],"prueba")
+
+    def test_cambio_de_plan_no_mueve_alerta_cerrada_incompatible_o_vencida(self):
+        from entrega_piloto import listas_para_entrega
+        ahora=datetime(2026,12,20,1,55,tzinfo=CHILE)
+        p=dict(id="demo",plan="pro",activo=True,horarios=(time(8),),
+               regiones=[5],terminos=["aseo"])
+        f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2099-12-20T18:00:00Z",
+               region_codigo=5,elegible_alerta=True,productos_solicitados=[dict(nombre="aseo")])
+        cola=dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,plan="prueba",
+                  disponible_at="2026-12-20T12:00:00Z")
+        for perfil,ficha in ((p,dict(f,region_codigo=14)),(p,dict(f,fecha_cierre="2026-12-19T00:00:00Z")),
+                             (dict(p,vence=datetime(2026,12,20,7,tzinfo=CHILE)),f)):
+            with self.subTest(perfil=perfil,ficha=ficha):
+                db=Mock()
+                db.request.return_value=[cola]
+                self.assertEqual(listas_para_entrega(db,perfil,[ficha],ahora),[])
+                db.request.assert_called_once()
+
+    def test_cambio_a_premium_entrega_una_vez_con_plan_vigente(self):
+        from entrega_piloto import ciclo, ORIGEN
+        class Reloj(datetime):
+            @classmethod
+            def now(cls,tz=None):
+                return datetime(2026,12,20,1,55,tzinfo=CHILE).astimezone(tz)
+        p=dict(id="demo",plan="premium",activo=True,horarios=None,regiones=[5],terminos=["aseo"])
+        f=dict(id=42,codigo="TEST",titulo="Aseo",version="abc",convocatoria="1",
+               reapertura_id=8,fecha_cierre="2099-12-20T18:00:00Z",region_codigo=5,elegible_alerta=True,
+               productos_solicitados=[dict(nombre="aseo")])
+        cola=dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,plan="prueba",
+                  disponible_at="2026-12-20T12:00:00Z",estado_entrega="pendiente")
+        def consulta(tabla,method="GET",params=None,data=None,prefer=None):
+            if tabla=="faro_candidatos":
+                return [f]
+            self.assertEqual(tabla,"faro_alertas")
+            self.assertEqual(params["cliente_id"],"eq.demo")
+            if params["estado_entrega"]!="eq."+cola["estado_entrega"]:
+                return []
+            if "plan" in params:
+                self.assertEqual(params["plan"],"eq."+cola["plan"])
+            if method=="PATCH":
+                if data.get("estado_entrega")=="preparada":
+                    self.assertEqual(params["plan"],"eq.premium")
+                    self.assertTrue(params["disponible_at"].startswith("lte."))
+                    self.assertEqual(cola["plan"],"premium")
+                cola.update(data)
+            return [cola.copy()]
+        db=Mock()
+        db.request.side_effect=consulta
+        pilotos=[(p,"Piloto",ORIGEN)]
+        with patch("entrega_piloto.datetime",Reloj),patch("entrega_piloto.candidatos",return_value=[f]), \
+             patch("entrega_piloto.perfil_piloto",return_value=(p,"Piloto")),patch("entrega_piloto.confirmar_recepcion"), \
+             patch("entrega_piloto.run") as motor,patch("smtplib.SMTP_SSL") as smtp, \
+             patch.dict("os.environ",{"SMTP_PASSWORD":"test"}):
+            ciclo(db,pilotos,"cola")
+            ciclo(db,pilotos,"cola")
+            smtp.return_value.__enter__.return_value.send_message.assert_called_once()
+            self.assertEqual((cola["plan"],cola["estado_entrega"]),("premium","aceptada"))
+            motor.assert_not_called()
+
+    def test_cambio_concurrente_no_permite_entrega(self):
+        from entrega_piloto import listas_para_entrega
+        ahora=datetime(2026,12,20,1,55,tzinfo=CHILE)
+        p=dict(id="demo",plan="premium",activo=True,horarios=None,regiones=[5],terminos=["aseo"])
+        f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2099-12-20T18:00:00Z",
+               region_codigo=5,elegible_alerta=True,productos_solicitados=[dict(nombre="aseo")])
+        cola=dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,plan="prueba",
+                  disponible_at="2026-12-20T12:00:00Z")
+        db=Mock()
+        db.request.side_effect=[[cola],[]]
+        with self.assertRaises(RuntimeError):
+            listas_para_entrega(db,p,[f],ahora)
 
     def test_madrugada_solo_cola_sin_ingesta_ni_detalle(self):
         from entrega_piloto import ciclo,ORIGEN
@@ -479,7 +603,7 @@ class HorariosDinamicos(unittest.TestCase):
                      fecha_cierre="2026-12-15T02:00:00Z",convocatoria="1",elegible_alerta=True,
                      productos_solicitados=[dict(nombre="servicios de aseo")])
         alerta = dict(oportunidad_id=1,convocatoria=1,reapertura_id=0,
-                      disponible_at="2026-12-15T04:00:00Z",estado_entrega="pendiente")
+                      disponible_at="2026-12-15T04:00:00Z",plan="prueba",estado_entrega="pendiente")
         def request(tabla,method="GET",params=None,data=None,prefer=None):
             if tabla=="faro_candidatos":
                 return [ficha]
@@ -489,6 +613,7 @@ class HorariosDinamicos(unittest.TestCase):
             if method=="PATCH":
                 if data["estado_entrega"]=="preparada":
                     self.assertTrue(params["disponible_at"].startswith("lte."))
+                    self.assertEqual(params["plan"],"eq."+alerta["plan"])
                 alerta.update(data)
             return [alerta.copy()]
         db=Mock()
@@ -518,7 +643,7 @@ class HorariosDinamicos(unittest.TestCase):
                      productos_solicitados=[dict(nombre="servicios de aseo")])
         pendiente=dict(vigente,id=2,codigo="OTRA",productos_solicitados=None)
         alerta=dict(oportunidad_id=1,convocatoria=1,reapertura_id=0,
-                    disponible_at="2026-01-01T04:00:00Z",estado_entrega="pendiente")
+                    disponible_at="2026-01-01T04:00:00Z",plan="prueba",estado_entrega="pendiente")
         def consulta(tabla,method="GET",params=None,data=None,prefer=None):
             if tabla=="faro_candidatos":
                 return [vigente,pendiente] if params["id"].startswith("gt.") else [vigente]

@@ -4,7 +4,7 @@
 
 El formulario de Firebase llama a las funciones de alta y activación en FARO. El alta, el reenvío y los informes usan Gmail SMTP con TLS implícito en el puerto 465. Resend se conserva como respaldo manual del correo de activación original. Una pérdida de confirmación no conmuta de proveedor. La prueba mantiene el bloqueo de alta y envío a terceros hasta autorización expresa. El cliente ficticio se registró y activó el 9 de diciembre. Se confirmó la recepción del informe del 12 de diciembre en INBOX por Message-ID en modo de lectura.
 
-El monitor llama a `motor_comercial.yml` en modo programado después de cada ingesta reciente correcta. Si la ingesta queda incompleta, el flujo usa exclusivamente la cola de alertas y su caché vigente. Se evalúan juntos los dos perfiles ficticios activos. Las alertas se entregan en el primer ciclo correcto desde su turno, incluso si no hay coincidencias nuevas. Se cotejan el perfil, la versión de la compra, el llamado, la reapertura y el cierre antes de transmitir. Una reapertura acreditada por el historial puede originar una alerta nueva. Un cambio de texto por sí solo no la habilita.
+El monitor llama a `motor_comercial.yml` en modo programado después de cada ingesta reciente correcta. Si la ingesta queda incompleta, el flujo usa exclusivamente la cola de alertas y su caché vigente. Se evalúan juntos todos los perfiles ficticios activos de los tres planes con buzón autorizado. Las alertas se entregan en el primer ciclo correcto desde su turno, incluso si no hay coincidencias nuevas. Se cotejan el perfil, la versión de la compra, el llamado, la reapertura y el cierre antes de transmitir. Una reapertura acreditada por el historial puede originar una alerta nueva. Un cambio de texto por sí solo no la habilita.
 
 El correo y el Excel separan la región compradora de la dirección declarada en `payload.entrega.direccion_entrega`. Se advierten diferencias explícitas y direcciones inciertas. No se geocodifica ni se descarta por dirección. El proveedor debe revisar las bases y los adjuntos.
 
@@ -33,7 +33,7 @@ La migración `20261215054708_faro_planes_horarios_entrega` se aplica exclusivam
 
 El cron de `motor_comercial.yml` revisa la cola a cada hora en America/Santiago, con dos revisiones adicionales a la 01:20 y 01:40. No activa Bestia 1 ni solicita detalles. Reutiliza la caché vigente y comparte el bloqueo de concurrencia del piloto. El monitor sigue evaluando y despachando en sus ciclos habituales. GitHub puede demorar el inicio de un trabajo. Si un turno ya venció y sigue siendo válido, la siguiente revisión lo atiende sin aplazarlo.
 
-El modo programado recalcula las reservas pendientes elegibles y modifica únicamente las que cambien de turno. Comprueba cliente, plan, oportunidad, llamado, reapertura, estado y hora anterior antes de actualizar. Si la oportunidad cierra o el perfil vence para el turno, se omite. Una aceptación o una entrega incierta nunca vuelve a pendiente por un cambio de hora. El cambio de horarios no autoriza destinatarios nuevos.
+El modo programado consulta las reservas pendientes por RUT sin limitar al plan anterior. Si cambió el plan y la oportunidad sigue siendo compatible, mueve la misma reserva al plan vigente y recalcula su próximo turno (inmediato si no hay horario). Si no cambió el plan, conserva la entrega debida de un turno válido. La actualización compara cliente, plan anterior, oportunidad, llamado, reapertura, estado pendiente y hora anterior. Si la oportunidad cierra, ya no coincide o el perfil vence para el turno, se omite. No se crean duplicados: la clave de la reserva no incluye el plan. Las reservas preparadas, aceptadas, fallidas o inciertas no se modifican. El envío exige plan vigente y relectura del perfil antes de SMTP; la ejecución manual no fuerza reservas de un plan anterior. Los cambios de plan u horario no autorizan destinatarios nuevos.
 
 ## Fuente operativa de perfiles
 
@@ -125,7 +125,7 @@ La ejecución 49203972697 verificó la credencial en el runner con dos perfiles 
 
 ## Entrega a dos perfiles
 
-Las dos huellas SHA-256 autorizadas en entrega_piloto.py coinciden con las de faro-web. Se descartan alias y terceros. FARO_PILOT_EMAIL y SMTP_USER mantienen el buzón original de FARO. Las direcciones proceden de public.clientes del proyecto FARO y se validan por su huella antes de consultar el perfil completo por RUT. La protección del perfil ficticio original (empresa y cobertura) se vincula a su RUT. La activación, el consentimiento, la prueba vigente y la cobertura son individuales. La ausencia de una segunda alta no bloquea el primer perfil.
+Las dos huellas SHA-256 autorizadas en entrega_piloto.py coinciden con las de faro-web. Se descartan alias y terceros. FARO_PILOT_EMAIL y SMTP_USER mantienen el buzón original de FARO. Las direcciones proceden de public.clientes del proyecto FARO y se validan por su huella antes de consultar el perfil completo por RUT. La protección del perfil ficticio original (empresa y cobertura) se vincula a su RUT. La activación, el consentimiento, la vigencia de cualquiera de los tres planes y la cobertura son individuales. La ausencia de una segunda alta no bloquea el primer perfil.
 
 En Actions elegir **FARO - Piloto comercial**, marcar entrega_piloto y seleccionar el modo.
 

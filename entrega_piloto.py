@@ -49,7 +49,7 @@ def perfil_piloto(rut, correo=None, planes=None):
     if planes is None:
         planes = cargar_planes()
     perfil = perfil_comercial(filas[0], datetime.now(timezone.utc), planes)
-    if not perfil or perfil["plan"] != "prueba":
+    if not perfil:
         return None
     if huella_destino(rut) == RUT_ORIGINAL_SHA256 and (destino != ORIGEN or
             filas[0]["nombre_empresa"] != EMPRESA or set(perfil["regiones"]) != {5,13}):
@@ -100,8 +100,8 @@ def listas_para_entrega(db,perfil,compartidas,ahora):
     pendientes = []
     while True:
         pagina = db.request("faro_alertas",params=dict(cliente_id="eq."+perfil["id"],
-            estado_entrega="eq.pendiente",plan="eq."+perfil["plan"],
-            select="oportunidad_id,convocatoria,reapertura_id,disponible_at",
+            estado_entrega="eq.pendiente",
+            select="oportunidad_id,convocatoria,reapertura_id,disponible_at,plan",
             order="oportunidad_id.asc,convocatoria.asc,reapertura_id.asc",limit=200,offset=len(pendientes)))
         pendientes.extend(pagina)
         if len(pagina)<200:
@@ -109,35 +109,41 @@ def listas_para_entrega(db,perfil,compartidas,ahora):
     siguiente = proxima_entrega(perfil,ahora)
     fichas = {clave_ficha(f):f for f in compartidas}
     elegidas = []
-    revisadas = cambios = 0
+    revisadas = cambios = cambios_plan = 0
     for alerta in pendientes:
         clave = alerta["oportunidad_id"],str(alerta["convocatoria"]),alerta["reapertura_id"]
         f = fichas.get(clave)
         if not f or fecha_chile(f["fecha_cierre"]) <= ahora or not evaluar(perfil,f,f):
             continue
         fecha = datetime.fromisoformat(alerta["disponible_at"].replace("Z","+00:00"))
-        # No trasladar al día siguiente una entrega debida de un turno válido.
+        plan_anterior = alerta["plan"]
+        cambia_plan = plan_anterior != perfil["plan"]
+        # Un turno vencido sigue siendo válido solo bajo el mismo plan y horario.
         vigente = perfil["horarios"] is None or fecha.astimezone(CHILE).time() in perfil["horarios"]
-        objetivo = fecha if fecha <= ahora and vigente else siguiente
+        objetivo = fecha if not cambia_plan and fecha <= ahora and vigente else siguiente
         if (objetivo >= fecha_chile(f["fecha_cierre"]) or
                 (perfil.get("vence") and objetivo >= perfil["vence"])):
             continue
         revisadas += 1
-        if fecha != objetivo:
-            # Solo mover una reserva todavía pendiente que nadie haya modificado.
-            filtros = dict(cliente_id="eq."+perfil["id"],plan="eq."+perfil["plan"],
+        if cambia_plan or fecha != objetivo:
+            # Comparar el plan anterior y el instante previo; nunca tocar otra reserva.
+            filtros = dict(cliente_id="eq."+perfil["id"],plan="eq."+plan_anterior,
                            oportunidad_id="eq."+str(clave[0]),convocatoria="eq."+clave[1],
                            reapertura_id="eq."+str(clave[2]),estado_entrega="eq.pendiente",
                            disponible_at="eq."+alerta["disponible_at"])
+            datos = dict(disponible_at=objetivo.isoformat())
+            if cambia_plan:
+                datos["plan"] = perfil["plan"]
             filas = db.request("faro_alertas","PATCH",params=filtros,
-                data=dict(disponible_at=objetivo.isoformat()),prefer="return=representation")
+                data=datos,prefer="return=representation")
             if len(filas)!=1:
                 raise RuntimeError("La reserva cambió al reprogramar")
             cambios += 1
+            cambios_plan += int(cambia_plan)
         if objetivo <= ahora:
             elegidas.append(f)
     print("Turno Chile",siguiente.isoformat(),"elegibles",revisadas,
-          "reprogramadas",cambios,"disponibles",len(elegidas),flush=True)
+          "reprogramadas",cambios,"cambios_plan",cambios_plan,"disponibles",len(elegidas),flush=True)
     return elegidas
 
 
@@ -169,7 +175,7 @@ def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None, programa
                 p_fecha=ahora.isoformat()))
         filtros=dict(cliente_id="eq."+perfil["id"],oportunidad_id="eq."+str(f["id"]),
                      convocatoria="eq."+str(f["convocatoria"]),estado_entrega="eq.pendiente",
-                     reapertura_id="eq."+str(f.get("reapertura_id",0)))
+                     plan="eq."+perfil["plan"],reapertura_id="eq."+str(f.get("reapertura_id",0)))
         if programado:
             filtros["disponible_at"]="lte."+ahora.isoformat()
         reserva = db.request("faro_alertas","PATCH",params=filtros,
