@@ -106,6 +106,24 @@ class PerfilesFormulario(unittest.TestCase):
         self.assertIn("Abrir ficha en Mercado Público",sin_css)
         self.assertIn("oportunidades.xlsx",[p.get_filename() for p in correo.iter_attachments()])
 
+    def test_estetica_correo_datos_y_advertencias(self):
+        f=dict(codigo="FICTICIA",titulo="Cemento <especial>",region_codigo=14,
+               fecha_cierre="2030-12-01T13:15:00Z",convocatoria=1,
+               monto=1500000,moneda="CLP",organismo="Comprador",
+               direccion_entrega="Avenida Uno 52, Región de Valparaíso",
+               productos_solicitados=[dict(nombre="Cemento")],coincidentes=[dict(nombre="Cemento")])
+        correo=preparar_correo("Prueba",[f])
+        html=correo.get_body(preferencelist=("html",)).get_content()
+        for texto in ("Los Ríos · 1 oportunidad", "$1.500.000 CLP", "01-12-2030 · 13:15",
+                      "Cemento &lt;especial&gt;", "Avenida Uno", "región de entrega distinta",
+                      "no confirma el lugar de entrega", "antes de cotizar", "oportunidad encontrada"):
+            self.assertIn(texto,html)
+        adjunto=next(correo.iter_attachments())
+        hoja=load_workbook(BytesIO(adjunto.get_payload(decode=True))).active
+        self.assertEqual(hoja["H2"].value,1500000)
+        self.assertEqual(hoja["C2"].value,14)
+        self.assertIn("Región del organismo comprador: Los Ríos",hoja["M2"].value)
+
     def test_consentimiento_activacion_y_vigencia(self):
         for valores in (dict(acepta_alertas=None),dict(acepta_terminos=False),
                         dict(estado="pendiente"),dict(estado="inactivo"),dict(cobertura_tipo=None),

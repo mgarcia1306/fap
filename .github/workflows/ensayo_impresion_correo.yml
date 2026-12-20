@@ -45,8 +45,8 @@ jobs:
                 monto=1500000, moneda="CLP", proveedores_participantes=2,
                 productos_solicitados=[producto], coincidentes=[producto],
                 direccion_entrega="Dirección ficticia, solo para ensayo de impresión"))
-          mensaje = preparar_correo("Mónica — prueba de impresión", filas)
-          mensaje.replace_header("Subject", "[PRUEBA DE IMPRESIÓN] FARO | Oportunidades de Compra Ágil")
+          mensaje = preparar_correo("Mónica — prueba de estética", filas)
+          mensaje.replace_header("Subject", "[PRUEBA DE ESTÉTICA V2] FARO | Oportunidades de Compra Ágil")
           mensaje["From"] = ORIGEN
           mensaje["To"] = ORIGEN
           mensaje["Message-ID"] = make_msgid(domain="gmail.com")

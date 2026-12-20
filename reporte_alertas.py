@@ -2,6 +2,7 @@
 from email.message import EmailMessage
 from collections import defaultdict
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 from html import escape
 from io import BytesIO
@@ -16,15 +17,15 @@ REGIONES = {
 }
 
 
-def ubicacion(fila):
+def ubicacion(fila, compacto=False):
     from matching_alertas import normalizar
     compradora = fila.get("region_codigo")
     valor = fila.get("direccion_entrega")
     direccion = valor.strip() if isinstance(valor,str) else ""
-    avisos = ["Región del organismo comprador: "+REGIONES.get(compradora,"sin informar")+
+    avisos = [] if compacto else ["Región del organismo comprador: "+REGIONES.get(compradora,"sin informar")+
               ". Esta ubicación no confirma el lugar de entrega."]
     if direccion:
-        avisos.append("Dirección informada en la ficha: "+direccion)
+        avisos.append(("" if compacto else "Dirección informada en la ficha: ")+direccion+("." if compacto and not direccion.endswith(".") else ""))
     texto = normalizar(direccion).replace("’","'").replace("bio bio","biobio")
     regiones = {id_ for id_,nombre in REGIONES.items()
                 if re.search(r"\bregion\s+(?:(?:de|del|de la)\s+)?"+
@@ -36,8 +37,25 @@ def ubicacion(fila):
         avisos.append("Ubicación de entrega por confirmar.")
     if regiones and compradora in REGIONES and regiones-{compradora}:
         avisos.append("Atención: la ficha indica una región de entrega distinta de la compradora.")
-    avisos.append("Como proveedor, revisa las condiciones y los adjuntos antes de cotizar.")
+    if not compacto:
+        avisos.append("Como proveedor, revisa las condiciones y los adjuntos antes de cotizar.")
     return " ".join(avisos)
+
+
+def monto_formateado(valor, moneda):
+    if valor is None or valor == "":
+        return "No disponible"
+    try:
+        n = Decimal(str(valor))
+        if not n.is_finite():
+            return "No disponible"
+        entero, _, fraccion = format(n, ",f").partition(".")
+        cifra = entero.replace(",", ".")
+        if fraccion.rstrip("0"):
+            cifra += "," + fraccion.rstrip("0")
+    except (InvalidOperation, ValueError):
+        return str(valor) + (" " + str(moneda) if moneda else "")
+    return ("$" if moneda == "CLP" else "") + cifra + (" " + str(moneda) if moneda else "")
 
 
 def preparar_correo(cliente, filas, plantilla=None):
@@ -67,8 +85,8 @@ def preparar_correo(cliente, filas, plantilla=None):
         lineas = fila.get("coincidentes") or []
         productos = " · ".join(str(p.get("descripcion") or p.get("nombre") or
                             p.get("nombre_producto") or p.get("codigo_producto"))[:240] for p in lineas)
-        resumen = (f'Coincidencia en {len(lineas)} de {len(fila["productos_solicitados"])} líneas. '
-                   f'{mostrar(productos)}<br>Revisa en la ficha las condiciones para cotizar.<br>') if lineas else ""
+        resumen = (f'<div style="margin:3px 0;"><strong>Coincidencia con tu perfil:</strong> '
+                   f'{len(lineas)} de {len(fila["productos_solicitados"])} líneas · {mostrar(productos)}</div>') if lineas else ""
         hoja.append([fila["codigo"],fila["titulo"],fila["region_codigo"],fecha_local(fila["fecha_cierre"]),
                      int(fila["convocatoria"]),"Abrir ficha",fila.get("organismo"),fila.get("monto"),
                      fila.get("moneda"),fecha_local(fila.get("fecha_publicacion")),fila.get("proveedores_participantes"),productos[:32000],ubicacion(fila)[:32000]])
@@ -83,14 +101,17 @@ def preparar_correo(cliente, filas, plantilla=None):
         for columna in (4,10):
             hoja.cell(hoja.max_row,columna).number_format = 'dd-mm-yyyy hh:mm'
         cierre = fecha_local(fila["fecha_cierre"])
+        cierre_texto = cierre.strftime("%d-%m-%Y · %H:%M") if cierre else None
         tarjetas[fila["region_codigo"]].append(
-            f'<p class="faro-opportunity" style="margin:0 0 12px;padding:0 0 10px;border-bottom:1px solid #dce7ef;line-height:1.45;break-inside:avoid;page-break-inside:avoid;"><strong style="color:#000f31;">{mostrar(fila["titulo"])}</strong><br>{mostrar(fila["codigo"])} · '
-            f'{mostrar(fila.get("organismo"))}<br>Monto: {mostrar(fila.get("monto"))} '
-            f'{mostrar(fila.get("moneda"))}<br>Cierre en Chile: {mostrar(cierre)}<br>'
-            f'Convocatoria: {mostrar(fila["convocatoria"])} · Participantes: '
-            f'{mostrar(fila.get("proveedores_participantes"))}<br>'
-            f'{resumen}{mostrar(ubicacion(fila))}<br>'
-            f'<a href="{escape(link.hyperlink.target, quote=True)}" style="color:#1d4c8c;text-decoration:underline;">Abrir ficha en Mercado Público</a></p>'
+            f'<div class="faro-opportunity" style="margin:0 0 9px;padding:0 0 8px;border-bottom:1px solid #b9cbd9;line-height:1.38;break-inside:avoid;page-break-inside:avoid;">'
+            f'<h4 style="font-size:15px;line-height:1.3;color:#000f31;margin:0 0 3px;">{mostrar(fila["titulo"])}</h4>'
+            f'<div style="color:#46576b;margin:0 0 5px;font-size:12px;">{mostrar(fila["codigo"])} · {mostrar(fila.get("organismo"))}</div>'
+            f'<div style="margin:0 0 3px;"><strong style="color:#000f31;">Monto:</strong> {mostrar(monto_formateado(fila.get("monto"),fila.get("moneda")))} &nbsp;·&nbsp; '
+            f'<strong style="color:#000f31;">Cierre (Chile):</strong> {mostrar(cierre_texto)}</div>'
+            f'<div style="margin:0 0 3px;"><strong>Convocatoria:</strong> {mostrar(fila["convocatoria"])} &nbsp;·&nbsp; '
+            f'<strong>Participantes:</strong> {mostrar(fila.get("proveedores_participantes"))}</div>'
+            f'{resumen}<div style="margin:3px 0 5px;"><strong>Entrega:</strong> {mostrar(ubicacion(fila,compacto=True))}</div>'
+            f'<a href="{escape(link.hyperlink.target, quote=True)}" style="display:inline-block;color:#1d4c8c;text-decoration:underline;font-weight:bold;">Abrir ficha en Mercado Público</a></div>'
         )
         hoja.row_dimensions[hoja.max_row].height = 115
     for columna, ancho in zip("ABCDEFGHIJKLM",(23,45,18,30,12,18,36,22,13,24,22,48,62)):
@@ -106,12 +127,15 @@ def preparar_correo(cliente, filas, plantilla=None):
     plantilla = plantilla or Path(__file__).parent/"templates"/"correo_oportunidades.html"
     if plantilla:
         valores = dict(cliente=cliente,cantidad=len(filas),busqueda="Compra Ágil",nombre_producto="Productos de tu perfil",
-                       region=", ".join(sorted({str(f["region_codigo"]) for f in filas})))
+                       oportunidades="oportunidad encontrada" if len(filas)==1 else "oportunidades encontradas",
+                       region=", ".join(REGIONES.get(r,f"Región {r}") for r in sorted(tarjetas)))
         html = Path(plantilla).read_text(encoding="utf-8")
         html = re.sub(r"\{\{(\w+)\}\}",lambda m:escape(str(valores[m[1]])),html)
-        detalle = [f'<p style="margin:14px 0 10px;color:#596471;font-size:12px;">Informe del {datetime.now(zona):%d-%m-%Y}</p>']
+        detalle = [f'<p style="margin:8px 0 9px;color:#596471;font-size:12px;">Informe del {datetime.now(zona):%d-%m-%Y}</p>']
         for region, items in sorted(tarjetas.items()):
-            detalle.append(f'<h3 style="color:#000f31;font-size:16px;line-height:1.3;margin:14px 0 8px;break-after:avoid;page-break-after:avoid;">Región {mostrar(region)} · {len(items)} oportunidades</h3>')
+            nombre_region = REGIONES.get(region,f"Región {region}")
+            cantidad_region = "1 oportunidad" if len(items)==1 else f"{len(items)} oportunidades"
+            detalle.append(f'<h3 style="color:#1d4c8c;background:#eef7fc;border-bottom:2px solid #1d4c8c;padding:5px 6px;font-size:14px;line-height:1.3;margin:11px 0 8px;break-after:avoid;page-break-after:avoid;">{mostrar(nombre_region)} · {cantidad_region}</h3>')
             detalle.extend(items)
         html = html.replace("<!-- oportunidades -->", "".join(detalle))
         mensaje.add_alternative(html,subtype="html")
