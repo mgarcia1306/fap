@@ -58,7 +58,7 @@ def monto_formateado(valor, moneda):
     return ("$" if moneda == "CLP" else "") + cifra + (" " + str(moneda) if moneda else "")
 
 
-def preparar_correo(cliente, filas, plantilla=None):
+def preparar_correo(cliente, filas, plantilla=None, *, valoracion_demo=False):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment
     from openpyxl.worksheet.table import Table, TableStyleInfo
@@ -102,16 +102,26 @@ def preparar_correo(cliente, filas, plantilla=None):
             hoja.cell(hoja.max_row,columna).number_format = 'dd-mm-yyyy hh:mm'
         cierre = fecha_local(fila["fecha_cierre"])
         cierre_texto = cierre.strftime("%d-%m-%Y · %H:%M") if cierre else None
+        publicacion = fecha_local(fila.get("fecha_publicacion"))
+        publicacion_texto = publicacion.strftime("%d-%m-%Y · %H:%M") if publicacion else None
+        llamado = {"1": "Primer llamado", "2": "Segundo llamado"}.get(str(fila["convocatoria"]), str(fila["convocatoria"]))
+        participantes = fila.get("proveedores_participantes")
+        competencia = f"{participantes} proveedor(es) participantes" if participantes is not None else "No disponible"
+        descripcion = fila.get("descripcion")
+        solicitud = " ".join(str(descripcion).split()) if descripcion else None
+        if solicitud and len(solicitud) > 1200:
+            solicitud = solicitud[:1200].rsplit(" ", 1)[0] + "… (consulta la ficha completa)"
         tarjetas[fila["region_codigo"]].append(
-            f'<div class="faro-opportunity" style="margin:0 0 9px;padding:0 0 8px;border-bottom:1px solid #b9cbd9;line-height:1.38;break-inside:avoid;page-break-inside:avoid;">'
-            f'<h4 style="font-size:15px;line-height:1.3;color:#000f31;margin:0 0 3px;">{mostrar(fila["titulo"])}</h4>'
-            f'<div style="color:#46576b;margin:0 0 5px;font-size:12px;">{mostrar(fila["codigo"])} · {mostrar(fila.get("organismo"))}</div>'
-            f'<div style="margin:0 0 3px;"><strong style="color:#000f31;">Monto:</strong> {mostrar(monto_formateado(fila.get("monto"),fila.get("moneda")))} &nbsp;·&nbsp; '
-            f'<strong style="color:#000f31;">Cierre (Chile):</strong> {mostrar(cierre_texto)}</div>'
-            f'<div style="margin:0 0 3px;"><strong>Convocatoria:</strong> {mostrar(fila["convocatoria"])} &nbsp;·&nbsp; '
-            f'<strong>Participantes:</strong> {mostrar(fila.get("proveedores_participantes"))}</div>'
-            f'{resumen}<div style="margin:3px 0 5px;"><strong>Entrega:</strong> {mostrar(ubicacion(fila,compacto=True))}</div>'
-            f'<a href="{escape(link.hyperlink.target, quote=True)}" style="display:inline-block;color:#1d4c8c;text-decoration:underline;font-weight:bold;">Abrir ficha en Mercado Público</a></div>'
+            f'<div class="faro-opportunity" style="margin:0 0 12px;padding:11px 12px;border:1px solid #dce5ed;border-left:4px solid #1d4c8c;line-height:1.42;break-inside:avoid;page-break-inside:avoid;overflow-wrap:break-word;">'
+            f'<h4 style="font-size:16px;line-height:1.3;color:#000f31;margin:0 0 4px;">{mostrar(fila["titulo"])}</h4>'
+            f'<div style="color:#46576b;margin:0 0 7px;font-size:12px;">{mostrar(fila["codigo"])} · {mostrar(fila.get("organismo"))}</div>'
+            f'<div style="margin:0 0 3px;"><strong>Publicación (Chile):</strong> {mostrar(publicacion_texto)}</div>'
+            f'<div style="margin:0 0 3px;"><strong>Cierre (Chile):</strong> {mostrar(cierre_texto)}</div>'
+            f'<div style="margin:0 0 3px;"><strong>Monto:</strong> {mostrar(monto_formateado(fila.get("monto"),fila.get("moneda")))}</div>'
+            f'<div style="margin:0 0 5px;"><strong>Convocatoria:</strong> {mostrar(llamado)} · <strong>Competencia:</strong> {mostrar(competencia)}</div>'
+            f'<div style="margin:7px 0 5px;"><strong>Solicitud:</strong> {mostrar(solicitud)}</div>'
+            f'{resumen}<div style="margin:3px 0 8px;font-size:12px;color:#46576b;"><strong>Entrega:</strong> {mostrar(ubicacion(fila,compacto=True))}</div>'
+            f'<div align="right"><a href="{escape(link.hyperlink.target, quote=True)}" style="display:inline-block;padding:6px 10px;background:#eef7fc;border:1px solid #1d4c8c;border-radius:3px;color:#163d72;text-decoration:underline;font-weight:bold;font-size:12px;">Ver en Mercado Público</a></div></div>'
         )
         hoja.row_dimensions[hoja.max_row].height = 115
     for columna, ancho in zip("ABCDEFGHIJKLM",(23,45,18,30,12,18,36,22,13,24,22,48,62)):
@@ -126,18 +136,28 @@ def preparar_correo(cliente, filas, plantilla=None):
     mensaje.set_content(f"{cliente}, adjuntamos {len(filas)} oportunidades.")
     plantilla = plantilla or Path(__file__).parent/"templates"/"correo_oportunidades.html"
     if plantilla:
-        valores = dict(cliente=cliente,cantidad=len(filas),busqueda="Compra Ágil",nombre_producto="Productos de tu perfil",
+        ahora = datetime.now(zona)
+        valores = dict(fecha_informe=ahora.strftime("%d-%m-%Y · %H:%M"),anio_informe=ahora.year,cliente=cliente,cantidad=len(filas),busqueda="Compra Ágil",nombre_producto="Productos de tu perfil",
                        oportunidades="oportunidad encontrada" if len(filas)==1 else "oportunidades encontradas",
                        region=", ".join(REGIONES.get(r,f"Región {r}") for r in sorted(tarjetas)))
         html = Path(plantilla).read_text(encoding="utf-8")
         html = re.sub(r"\{\{(\w+)\}\}",lambda m:escape(str(valores[m[1]])),html)
-        detalle = [f'<p style="margin:8px 0 9px;color:#596471;font-size:12px;">Informe del {datetime.now(zona):%d-%m-%Y}</p>']
+        detalle = []
         for region, items in sorted(tarjetas.items()):
             nombre_region = REGIONES.get(region,f"Región {region}")
             cantidad_region = "1 oportunidad" if len(items)==1 else f"{len(items)} oportunidades"
-            detalle.append(f'<h3 style="color:#1d4c8c;background:#eef7fc;border-bottom:2px solid #1d4c8c;padding:5px 6px;font-size:14px;line-height:1.3;margin:11px 0 8px;break-after:avoid;page-break-after:avoid;">{mostrar(nombre_region)} · {cantidad_region}</h3>')
+            detalle.append(f'<h3 style="color:#1d4c8c;background:#eef7fc;border-bottom:2px solid #1d4c8c;padding:7px 8px;font-size:16px;line-height:1.3;margin:15px 0 9px;break-after:avoid;page-break-after:avoid;">{mostrar(nombre_region)} · {cantidad_region}</h3>')
             detalle.extend(items)
         html = html.replace("<!-- oportunidades -->", "".join(detalle))
+        muestra = ""
+        if valoracion_demo:
+            muestra = (
+                '<div style="border-top:1px solid #dce5ed;margin:15px 0 0;padding:12px 0 0;text-align:center;">'
+                '<p style="margin:0 0 5px;font-weight:bold;color:#000f31;">¿Qué tan útil te resultó este informe?</p>'
+                '<p style="margin:0;color:#9d6900;font-size:19px;letter-spacing:2px;">★ 1 &nbsp; ★ 2 &nbsp; ★ 3 &nbsp; ★ 4 &nbsp; ★ 5</p>'
+                '<p style="margin:5px 0 0;color:#596471;font-size:11px;">Vista de ejemplo; no registra valoraciones.</p></div>'
+            )
+        html = html.replace("<!-- valoracion_demo -->", muestra)
         mensaje.add_alternative(html,subtype="html")
         parte = mensaje.get_payload()[-1]
         for cid,archivo in (("logo_header","logo.png"),("faro_footer","faro.png")):

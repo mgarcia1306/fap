@@ -70,7 +70,7 @@ class PerfilesFormulario(unittest.TestCase):
         self.assertIn("&lt;Prueba&gt;",html)
         self.assertNotIn("{{",html)
         self.assertEqual({p["Content-ID"] for p in m.walk() if p["Content-ID"]},
-                         {"<logo_header>","<faro_footer>"})
+                         {"<logo_header>"})
 
     def test_impresion_correo_dimensiones_intrinsecas_y_atributos(self):
         from html.parser import HTMLParser
@@ -91,11 +91,11 @@ class PerfilesFormulario(unittest.TestCase):
         parser=Imagenes()
         parser.feed(sin_css)
         self.assertEqual([(im["src"],im["width"],im["height"]) for im in parser.img],
-            [("cid:logo_header","180","98"),("cid:faro_footer","45","22")])
+            [("cid:logo_header","150","86")])
         for im in parser.img:
             self.assertIn("width:"+im["width"]+"px",im["style"])
         partes={p["Content-ID"]:p for p in correo.walk() if p["Content-ID"]}
-        for cid,maximo in (("<logo_header>",(240,131)),("<faro_footer>",(90,45))):
+        for cid,maximo in (("<logo_header>",(165,95)),):
             png=partes[cid].get_payload(decode=True)
             self.assertEqual(png[:8],b"\x89PNG\r\n\x1a\n")
             ancho,alto=struct.unpack(">II",png[16:24])
@@ -103,26 +103,38 @@ class PerfilesFormulario(unittest.TestCase):
             self.assertLessEqual(alto,maximo[1])
         self.assertIn('class="faro-opportunity" style=',sin_css)
         self.assertIn("Cemento",sin_css)
-        self.assertIn("Abrir ficha en Mercado Público",sin_css)
+        self.assertIn("Ver en Mercado Público",sin_css)
         self.assertIn("oportunidades.xlsx",[p.get_filename() for p in correo.iter_attachments()])
 
     def test_estetica_correo_datos_y_advertencias(self):
         f=dict(codigo="FICTICIA",titulo="Cemento <especial>",region_codigo=14,
                fecha_cierre="2030-12-01T13:15:00Z",convocatoria=1,
                monto=1500000,moneda="CLP",organismo="Comprador",
+               fecha_publicacion="2030-11-30T09:30:00Z",descripcion="Solicitud <especial>",proveedores_participantes=0,
                direccion_entrega="Avenida Uno 52, Región de Valparaíso",
                productos_solicitados=[dict(nombre="Cemento")],coincidentes=[dict(nombre="Cemento")])
         correo=preparar_correo("Prueba",[f])
         html=correo.get_body(preferencelist=("html",)).get_content()
         for texto in ("Los Ríos · 1 oportunidad", "$1.500.000 CLP", "01-12-2030 · 13:15",
                       "Cemento &lt;especial&gt;", "Avenida Uno", "región de entrega distinta",
-                      "no confirma el lugar de entrega", "antes de cotizar", "oportunidad encontrada"):
+                      "no confirma el lugar de entrega", "antes de cotizar", "oportunidad encontrada",
+                      "30-11-2030 · 09:30", "Solicitud &lt;especial&gt;", "Primer llamado", "0 proveedor(es) participantes"):
             self.assertIn(texto,html)
         adjunto=next(correo.iter_attachments())
         hoja=load_workbook(BytesIO(adjunto.get_payload(decode=True))).active
         self.assertEqual(hoja["H2"].value,1500000)
         self.assertEqual(hoja["C2"].value,14)
         self.assertIn("Región del organismo comprador: Los Ríos",hoja["M2"].value)
+
+    def test_valoracion_solo_visual_en_ensayo(self):
+        f=dict(codigo="FICTICIA",titulo="Cemento",region_codigo=14,fecha_cierre="2030-12-01",convocatoria=2)
+        normal=preparar_correo("Prueba",[f]).get_body(preferencelist=("html",)).get_content()
+        demo=preparar_correo("Prueba",[f],valoracion_demo=True).get_body(preferencelist=("html",)).get_content()
+        self.assertNotIn("¿Qué tan útil",normal)
+        self.assertIn("Vista de ejemplo; no registra valoraciones.",demo)
+        self.assertIn("★ 5",demo)
+        self.assertIn("Segundo llamado",demo)
+        self.assertNotIn("<script",demo.lower())
 
     def test_consentimiento_activacion_y_vigencia(self):
         for valores in (dict(acepta_alertas=None),dict(acepta_terminos=False),

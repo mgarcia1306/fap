@@ -7,33 +7,40 @@
 <style>
 @media print {
     .faro-outer {background:#fff!important;}
-    .faro-header,.faro-footer,.faro-summary {background:#fff!important;}
+    .faro-header,.faro-footer,.faro-summary {background:#fff!important;color:#000f31!important;}
+    .faro-title,.faro-footer p,.faro-footer a {color:#000f31!important;}
     .faro-opportunity {break-inside:avoid;page-break-inside:avoid;}
 }
 </style>
 </head>
 <body style="margin:0;padding:0;background:#f5f9fc;font-family:Arial,sans-serif;color:#1b1b1b;">
 <div class="faro-outer" style="margin:0;padding:6px;background:#f5f9fc;font-family:Arial,sans-serif;">
-<div style="max-width:650px;margin:0 auto;background:#fff;color:#1b1b1b;font-family:Arial,sans-serif;font-size:14px;line-height:1.38;">
-    <div class="faro-header" align="center" style="padding:3px 12px;background:#eef7fc;text-align:center;border-bottom:1px solid #dce7ef;">
-        <img src="cid:logo_header" alt="FARO" width="180" height="98" style="display:block;width:180px;height:98px;max-width:100%;margin:0 auto;border:0;">
-    </div>
-    <div style="padding:14px 20px;font-family:Arial,sans-serif;font-size:14px;line-height:1.38;color:#1b1b1b;">
-        <h1 style="color:#000f31;font-size:23px;line-height:1.25;margin:0 0 7px;">Hola {{cliente}},</h1>
-        <p style="margin:0 0 9px;">Estas compras ágiles coinciden con el perfil comercial de tu empresa.</p>
-        <div class="faro-summary" style="padding:7px 12px;background:#eef7fc;border-left:4px solid #1d4c8c;">
-                <strong style="font-size:24px;color:#000f31;">{{cantidad}}</strong> {{oportunidades}}<br>
-                <strong>Regiones de los organismos compradores:</strong> {{region}}
-        </div>
-        <p style="font-size:12px;color:#46576b;margin:7px 0 0;">La región del organismo comprador no confirma el lugar de entrega. Revisa las condiciones y los adjuntos de cada ficha antes de cotizar.</p>
+<div style="max-width:650px;margin:0 auto;background:#fff;color:#1b1b1b;font-family:Arial,sans-serif;font-size:14px;line-height:1.42;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#021a3f" class="faro-header" style="background:#021a3f;border-bottom:3px solid #1d4c8c;print-color-adjust:exact;-webkit-print-color-adjust:exact;">
+        <tr><td width="150" style="padding:0 4px;">
+            <img src="cid:logo_header" alt="FARO" width="150" height="86" style="display:block;width:150px;height:86px;max-width:100%;border:0;">
+        </td><td class="faro-title" style="padding:8px 12px;color:#fff;font-size:15px;font-weight:bold;line-height:1.35;">RADAR DE OPORTUNIDADES DE COMPRAS ÁGILES</td></tr>
+    </table>
+    <div style="padding:16px 20px;font-family:Arial,sans-serif;font-size:14px;line-height:1.42;color:#1b1b1b;">
+        <p style="margin:0 0 8px;color:#596471;font-size:12px;">Informe del {{fecha_informe}} (Chile)</p>
+        <h1 style="color:#000f31;font-size:22px;line-height:1.25;margin:0 0 8px;">Hola {{cliente}},</h1>
+        <p style="margin:0 0 12px;">Nuestro radar ha detectado oportunidades compatibles con tu perfil comercial.</p>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" class="faro-summary" bgcolor="#eef7fc" style="background:#eef7fc;border-left:5px solid #1d4c8c;">
+            <tr><td width="58" align="center" style="padding:9px 8px;font-size:32px;line-height:1;color:#000f31;font-weight:bold;">{{cantidad}}</td>
+            <td style="padding:9px 10px 9px 0;"><strong style="font-size:15px;color:#000f31;">{{oportunidades}}</strong><br>
+            <span style="font-size:12px;">Regiones de los organismos compradores: {{region}}</span></td></tr>
+        </table>
+        <p style="font-size:12px;color:#46576b;margin:8px 0 14px;">La región del organismo comprador no confirma el lugar de entrega. Revisa las condiciones y los adjuntos de cada ficha antes de cotizar.</p>
         <!-- oportunidades -->
-        <p style="margin:9px 0 5px;"><strong>Excel adjunto:</strong> detalle completo de las oportunidades.</p>
-        <p style="margin:0;">Seguiremos monitoreando nuevas oportunidades para tu empresa. ¡Gracias por confiar en FARO!</p>
+        <div style="margin:16px 0 12px;padding:10px 12px;background:#eef7fc;border-left:4px solid #1d4c8c;color:#000f31;"><strong>Excel adjunto:</strong> consulta y organiza el detalle de las oportunidades en el archivo incluido.</div>
+        <p style="margin:14px 0 3px;text-align:center;">Seguiremos monitoreando nuevas oportunidades para tu empresa.</p>
+        <p style="margin:0;text-align:center;font-weight:bold;color:#000f31;">¡Gracias por confiar en FARO!</p>
+        <!-- valoracion_demo -->
     </div>
-    <div class="faro-footer" align="center" style="padding:7px;text-align:center;background:#f5f9fc;border-top:1px solid #dce7ef;font-family:Arial,sans-serif;color:#596471;font-size:12px;line-height:1.4;">
-        <img src="cid:faro_footer" alt="" width="45" height="22" style="display:block;width:45px;height:22px;max-width:100%;margin:0 auto 6px;border:0;">
-        <p style="margin:0 0 4px;">Monitoreo inteligente de oportunidades públicas</p>
-        <p style="margin:0;">Este es un correo automático.</p>
+    <div class="faro-footer" align="center" style="padding:14px 10px;text-align:center;background:#021a3f;border-top:3px solid #1d4c8c;font-family:Arial,sans-serif;color:#fff;font-size:11px;line-height:1.45;print-color-adjust:exact;-webkit-print-color-adjust:exact;">
+        <p style="margin:0 0 5px;font-weight:bold;color:#fff;">© FARO {{anio_informe}} – Radar de oportunidades públicas</p>
+        <p style="margin:0 0 5px;color:#fff;">Este es un correo automático. Contacto: <a href="mailto:faro.radar@gmail.com" style="color:#fff;text-decoration:underline;">faro.radar@gmail.com</a></p>
+        <p style="margin:0;color:#fff;">FARO es un servicio independiente de ChileCompra y Mercado Público.</p>
     </div>
 </div>
 </div>

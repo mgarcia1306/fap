@@ -33,20 +33,20 @@ jobs:
           assert destinatario() == ORIGEN == os.environ["SMTP_USER"]
           filas = []
           ejemplos = [
-              ("Insumos y artículos de oficina (ejemplo)", 13),
-              ("Servicio de mantenimiento de aire acondicionado (ejemplo)", 5),
-              ("Equipamiento para el trabajo en terreno (ejemplo)", 5),
-              ("Licencias de software y soporte (ejemplo)", 13),
+              ("Insumos y artículos de oficina (ejemplo)", 5, 1, 2, "Solicitamos carpetas, archivadores y papel para uso administrativo."),
+              ("Servicio de mantenimiento de aire acondicionado (ejemplo)", 13, 2, 0, "Se requiere mantenimiento preventivo de equipos, incluyendo revisión y limpieza."),
+              ("Equipamiento para el trabajo en terreno (ejemplo)", 13, 1, 4, "Adquisición de ropa de trabajo y elementos de protección personal."),
           ]
-          for i, (titulo, region) in enumerate(ejemplos, 1):
+          for i, (titulo, region, llamado, participantes, descripcion) in enumerate(ejemplos, 1):
               producto = {"nombre": titulo}
               filas.append(dict(codigo=f"FICTICIA-{i}", titulo=titulo, region_codigo=region,
-                fecha_cierre="2026-12-28T15:00:00", convocatoria=1, organismo="Organismo ficticio",
-                monto=1500000, moneda="CLP", proveedores_participantes=2,
+                fecha_publicacion="2026-12-20T09:30:00", fecha_cierre="2026-12-28T15:00:00",
+                convocatoria=llamado, organismo="Organismo ficticio", descripcion=descripcion,
+                monto=1500000*i, moneda="CLP", proveedores_participantes=participantes,
                 productos_solicitados=[producto], coincidentes=[producto],
                 direccion_entrega="Dirección ficticia, solo para ensayo de impresión"))
-          mensaje = preparar_correo("Mónica — prueba de estética", filas)
-          mensaje.replace_header("Subject", "[PRUEBA DE ESTÉTICA V2] FARO | Oportunidades de Compra Ágil")
+          mensaje = preparar_correo("Mónica", filas, valoracion_demo=True)
+          mensaje.replace_header("Subject", "[PRUEBA DE ESTÉTICA V3] FARO | Oportunidades de Compra Ágil")
           mensaje["From"] = ORIGEN
           mensaje["To"] = ORIGEN
           mensaje["Message-ID"] = make_msgid(domain="gmail.com")
