@@ -126,6 +126,38 @@ class PerfilesFormulario(unittest.TestCase):
         self.assertEqual(hoja["C2"].value,14)
         self.assertIn("Región del organismo comprador: Los Ríos",hoja["M2"].value)
 
+    def test_requisitos_confirmados_y_competencia(self):
+        f=dict(codigo="FICTICIA",titulo="Cemento",region_codigo=14,fecha_cierre="2030-12-01",
+               convocatoria=1,total_ofertas_recibidas=11,proveedores_participantes=0,
+               flags=dict(considera_requisitos_impacto_social_economico=True,
+                          considera_requisitos_medioambientales=False))
+        def html(fila):
+            return preparar_correo("Prueba",[fila]).get_body(preferencelist=("html",)).get_content()
+        cuerpo=html(f)
+        self.assertIn("11 ofertas recibidas",cuerpo)
+        self.assertNotIn("0 proveedor(es) participantes",cuerpo)
+        self.assertIn("Considera requisitos de impacto social y económico",cuerpo)
+        self.assertNotIn("Considera requisitos medioambientales",cuerpo)
+        cuerpo=html(dict(f,total_ofertas_recibidas=0,
+                         flags=dict(considera_requisitos_medioambientales=True,
+                                    considera_requisitos_impacto_social_economico="false")))
+        self.assertIn("0 ofertas recibidas",cuerpo)
+        self.assertIn("Considera requisitos medioambientales",cuerpo)
+        self.assertNotIn("Considera requisitos de impacto social y económico",cuerpo)
+        cuerpo=html(dict(f,total_ofertas_recibidas=None,proveedores_participantes=None,flags=None))
+        self.assertIn("<strong>Competencia:</strong> No disponible",cuerpo)
+        self.assertNotIn("Considera requisitos",cuerpo)
+        self.assertNotIn("¿Qué tan útil",cuerpo)
+
+    def test_correo_agrupa_sin_region_sin_fallar(self):
+        f=dict(codigo="FICTICIA",titulo="Cemento",region_codigo=14,fecha_cierre="2030-12-01",convocatoria=1)
+        g=dict(f,codigo="SINREGION",region_codigo=None)
+        correo=preparar_correo("Prueba",[f,g])
+        html=correo.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("Los Ríos · 1 oportunidad",html)
+        self.assertIn("Sin región informada · 1 oportunidad",html)
+        self.assertIn("oportunidades encontradas",html)
+
     def test_valoracion_solo_visual_en_ensayo(self):
         f=dict(codigo="FICTICIA",titulo="Cemento",region_codigo=14,fecha_cierre="2030-12-01",convocatoria=2)
         normal=preparar_correo("Prueba",[f]).get_body(preferencelist=("html",)).get_content()
@@ -739,3 +771,4 @@ class HorariosDinamicos(unittest.TestCase):
             self.assertIn('"estado": "parcial"',salida.getvalue())
             self.assertIn('"alertas_aceptadas": 1',salida.getvalue())
             self.assertNotIn("dato_privado",salida.getvalue())
+

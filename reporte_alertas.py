@@ -58,6 +58,29 @@ def monto_formateado(valor, moneda):
     return ("$" if moneda == "CLP" else "") + cifra + (" " + str(moneda) if moneda else "")
 
 
+def competencia_formateada(fila):
+    """No confundir cantidad de ofertas con proveedores únicos ni desconocido con 0."""
+    ofertas = fila.get("total_ofertas_recibidas")
+    if type(ofertas) is int and ofertas >= 0:
+        return f"{ofertas} oferta" + (" recibida" if ofertas == 1 else "s recibidas")
+    participantes = fila.get("proveedores_participantes")
+    if type(participantes) is int and participantes >= 0:
+        return f"{participantes} proveedor(es) participantes"
+    return "No disponible"
+
+
+def requisitos_confirmados(fila):
+    """Solo informar flags booleanos verdaderos de la ficha; ausente no equivale a falso."""
+    flags = fila.get("flags")
+    if not isinstance(flags, dict):
+        return []
+    opciones = (
+        ("considera_requisitos_impacto_social_economico", "Considera requisitos de impacto social y económico"),
+        ("considera_requisitos_medioambientales", "Considera requisitos medioambientales"),
+    )
+    return [etiqueta for clave, etiqueta in opciones if flags.get(clave) is True]
+
+
 def preparar_correo(cliente, filas, plantilla=None, *, valoracion_demo=False):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment
@@ -106,7 +129,10 @@ def preparar_correo(cliente, filas, plantilla=None, *, valoracion_demo=False):
         publicacion_texto = publicacion.strftime("%d-%m-%Y · %H:%M") if publicacion else None
         llamado = {"1": "Primer llamado", "2": "Segundo llamado"}.get(str(fila["convocatoria"]), str(fila["convocatoria"]))
         participantes = fila.get("proveedores_participantes")
-        competencia = f"{participantes} proveedor(es) participantes" if participantes is not None else "No disponible"
+        competencia = competencia_formateada(fila)
+        requisitos = "".join(
+            f'<div style="margin:3px 0;padding:6px 8px;background:#edf5fc;color:#163d72;font-size:13px;">{escape(etiqueta)}</div>'
+            for etiqueta in requisitos_confirmados(fila))
         descripcion = fila.get("descripcion")
         solicitud = " ".join(str(descripcion).split()) if descripcion else None
         if solicitud and len(solicitud) > 1200:
@@ -120,7 +146,7 @@ def preparar_correo(cliente, filas, plantilla=None, *, valoracion_demo=False):
             f'<div style="margin:0 0 3px;"><strong>Monto:</strong> {mostrar(monto_formateado(fila.get("monto"),fila.get("moneda")))}</div>'
             f'<div style="margin:0 0 5px;"><strong>Convocatoria:</strong> {mostrar(llamado)} · <strong>Competencia:</strong> {mostrar(competencia)}</div>'
             f'<div style="margin:7px 0 5px;"><strong>Solicitud:</strong> {mostrar(solicitud)}</div>'
-            f'{resumen}<div style="margin:3px 0 8px;font-size:12px;color:#46576b;"><strong>Entrega:</strong> {mostrar(ubicacion(fila,compacto=True))}</div>'
+            f'{requisitos}{resumen}<div style="margin:3px 0 8px;font-size:12px;color:#46576b;"><strong>Entrega:</strong> {mostrar(ubicacion(fila,compacto=True))}</div>'
             f'<div align="right"><a href="{escape(link.hyperlink.target, quote=True)}" style="display:inline-block;padding:6px 10px;background:#eef7fc;border:1px solid #1d4c8c;border-radius:3px;color:#163d72;text-decoration:underline;font-weight:bold;font-size:12px;">Ver en Mercado Público</a></div></div>'
         )
         hoja.row_dimensions[hoja.max_row].height = 115
@@ -139,12 +165,12 @@ def preparar_correo(cliente, filas, plantilla=None, *, valoracion_demo=False):
         ahora = datetime.now(zona)
         valores = dict(fecha_informe=ahora.strftime("%d-%m-%Y · %H:%M"),anio_informe=ahora.year,cliente=cliente,cantidad=len(filas),busqueda="Compra Ágil",nombre_producto="Productos de tu perfil",
                        oportunidades="oportunidad encontrada" if len(filas)==1 else "oportunidades encontradas",
-                       region=", ".join(REGIONES.get(r,f"Región {r}") for r in sorted(tarjetas)))
+                       region=", ".join(REGIONES.get(r,"Sin región informada") for r in sorted(tarjetas, key=lambda r:(r is None,r))))
         html = Path(plantilla).read_text(encoding="utf-8")
         html = re.sub(r"\{\{(\w+)\}\}",lambda m:escape(str(valores[m[1]])),html)
         detalle = []
-        for region, items in sorted(tarjetas.items()):
-            nombre_region = REGIONES.get(region,f"Región {region}")
+        for region, items in sorted(tarjetas.items(), key=lambda item:(item[0] is None,item[0])):
+            nombre_region = REGIONES.get(region,"Sin región informada")
             cantidad_region = "1 oportunidad" if len(items)==1 else f"{len(items)} oportunidades"
             detalle.append(f'<h3 style="color:#1d4c8c;background:#eef7fc;border-bottom:2px solid #1d4c8c;padding:7px 8px;font-size:16px;line-height:1.3;margin:15px 0 9px;break-after:avoid;page-break-after:avoid;">{mostrar(nombre_region)} · {cantidad_region}</h3>')
             detalle.extend(items)
@@ -197,3 +223,4 @@ def preparar_pendientes(db, perfiles, destino, ahora, plantilla=None,region=None
             (Path(destino)/nombre).write_bytes(mensaje.as_bytes())
             total+=1
     return total
+
