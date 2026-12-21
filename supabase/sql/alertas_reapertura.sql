@@ -71,43 +71,45 @@ CREATE OR REPLACE VIEW public.oportunidades_clasificadas WITH (security_invoker=
                 END AS ciclo_vida
            FROM oportunidades o
           WHERE o.fuente = 'compra_agil_v2'::text) clasificada;
+-- Optimización: enumerar estados distintos mediante el índice existente, preservando la normalización.
 CREATE OR REPLACE VIEW public.faro_candidatos WITH (security_invoker=true) AS
- SELECT c.id,
-    c.codigo,
-    c.titulo,
-    c.fecha_cierre,
-    c.region_codigo,
-    c.elegible_alerta,
-    c.fecha_ultimo_cambio,
+WITH RECURSIVE estados(valor) AS (SELECT min(s.estado_codigo) FROM public.oportunidades s UNION ALL SELECT (SELECT min(s.estado_codigo) FROM public.oportunidades s WHERE s.estado_codigo > e.valor) FROM estados e WHERE e.valor IS NOT NULL)  SELECT o.id,
+    o.codigo,
+    o.titulo,
+    o.fecha_cierre,
+    o.region_codigo,
+    true AS elegible_alerta,
+    o.fecha_ultimo_cambio,
     md5(o.datos_originales::text) AS version,
     o.datos_originales #>> '{convocatoria,estado_convocatoria}'::text[] AS convocatoria,
     d.productos_solicitados,
     d.descripcion,
-    c.monto,
-    c.moneda,
+    o.monto,
+    o.moneda,
     o.organismo,
-    o.fecha_publicacion, d.direccion_entrega,
-    CASE WHEN d.oportunidad_id IS NULL THEN 0::bigint ELSE COALESCE((
-      SELECT h.id FROM public.cambios_oportunidad h
-       WHERE h.oportunidad_id=c.id AND h.estado_nuevo='publicada'
-         AND h.datos_cambio#>>'{convocatoria,estado_convocatoria}' =
-             o.datos_originales#>>'{convocatoria,estado_convocatoria}'
-         AND (h.estado_anterior IN ('cerrada','desierta','cancelada','proveedor_seleccionado')
-          OR (h.estado_anterior='publicada' AND EXISTS (
-            SELECT FROM LATERAL (SELECT p.datos_cambio AS datos FROM public.cambios_oportunidad p
-              WHERE p.oportunidad_id=h.oportunidad_id AND (p.fecha_cambio_fuente,p.id)<(h.fecha_cambio_fuente,h.id)
-              ORDER BY p.fecha_cambio_fuente DESC,p.id DESC LIMIT 1) previo
-            WHERE CASE WHEN pg_input_is_valid(previo.datos#>>'{fechas,fecha_cierre}','timestamp')
-               AND pg_input_is_valid(h.datos_cambio#>>'{fechas,fecha_cierre}','timestamp') THEN
-              (previo.datos#>>'{fechas,fecha_cierre}')::timestamp <= (h.fecha_cambio_fuente AT TIME ZONE 'UTC')
-              AND (h.datos_cambio#>>'{fechas,fecha_cierre}')::timestamp > (h.fecha_cambio_fuente AT TIME ZONE 'UTC')
-              ELSE false END)))
-       ORDER BY h.fecha_cambio_fuente DESC,h.id DESC LIMIT 1),0) END AS reapertura_id
-   FROM oportunidades_clasificadas c
-     JOIN oportunidades o USING (id)
-     LEFT JOIN oportunidades_detalle d ON d.oportunidad_id = c.id AND d.huella_fuente = md5(o.datos_originales::text) AND d.fecha_cambio_fuente = c.fecha_ultimo_cambio
-  WHERE c.elegible_alerta AND o.datos_originales#>>'{convocatoria,estado_convocatoria}' IN ('1','2')
-    AND nullif(o.datos_originales#>>'{fechas,fecha_cancelacion}','') IS NULL;
+    o.fecha_publicacion,
+    d.direccion_entrega,
+        CASE
+            WHEN d.oportunidad_id IS NULL THEN 0::bigint
+            ELSE COALESCE(( SELECT h.id
+               FROM public.cambios_oportunidad h
+              WHERE h.oportunidad_id = o.id AND h.estado_nuevo = 'publicada'::text AND (h.datos_cambio #>> '{convocatoria,estado_convocatoria}'::text[]) = (o.datos_originales #>> '{convocatoria,estado_convocatoria}'::text[]) AND ((h.estado_anterior = ANY (ARRAY['cerrada'::text, 'desierta'::text, 'cancelada'::text, 'proveedor_seleccionado'::text])) OR h.estado_anterior = 'publicada'::text AND (EXISTS ( SELECT
+                       FROM LATERAL ( SELECT p.datos_cambio AS datos
+                               FROM public.cambios_oportunidad p
+                              WHERE p.oportunidad_id = h.oportunidad_id AND ((ROW(p.fecha_cambio_fuente, p.id) < ROW(h.fecha_cambio_fuente, h.id)))
+                              ORDER BY p.fecha_cambio_fuente DESC, p.id DESC
+                             LIMIT 1) previo
+                      WHERE
+                            CASE
+                                WHEN pg_input_is_valid(previo.datos #>> '{fechas,fecha_cierre}'::text[], 'timestamp'::text) AND pg_input_is_valid(h.datos_cambio #>> '{fechas,fecha_cierre}'::text[], 'timestamp'::text) THEN ((previo.datos #>> '{fechas,fecha_cierre}'::text[])::timestamp without time zone) <= (h.fecha_cambio_fuente AT TIME ZONE 'UTC'::text) AND ((h.datos_cambio #>> '{fechas,fecha_cierre}'::text[])::timestamp without time zone) > (h.fecha_cambio_fuente AT TIME ZONE 'UTC'::text)
+                                ELSE false
+                            END)))
+              ORDER BY h.fecha_cambio_fuente DESC, h.id DESC
+             LIMIT 1), 0::bigint)
+        END AS reapertura_id
+   FROM estados e JOIN public.oportunidades o ON o.estado_codigo=e.valor
+     LEFT JOIN public.oportunidades_detalle d ON d.oportunidad_id = o.id AND d.huella_fuente = md5(o.datos_originales::text) AND d.fecha_cambio_fuente = o.fecha_ultimo_cambio
+  WHERE o.fuente = 'compra_agil_v2' AND lower(btrim(e.valor)) = 'publicada' AND ((o.fecha_cierre AT TIME ZONE 'UTC') AT TIME ZONE 'America/Santiago') > now() AND ((o.datos_originales #>> '{convocatoria,estado_convocatoria}'::text[]) = ANY (ARRAY['1'::text, '2'::text])) AND NULLIF(o.datos_originales #>> '{fechas,fecha_cancelacion}'::text[], ''::text) IS NULL;
 -- Se mantienen reservas de ambos llamados y se distingue una reapertura acreditada.
 LOCK TABLE public.faro_alertas IN ACCESS EXCLUSIVE MODE;
 DO $$ BEGIN IF (SELECT count(*) FROM public.faro_alertas)>100 THEN
