@@ -1,8 +1,12 @@
 import json
+import os
+import tempfile
+from pathlib import Path
 import unittest
 from datetime import datetime, timezone, time
 from unittest.mock import patch
 from perfiles_alertas import construir_catalogo, aplicar_catalogo, perfil_comercial
+from perfiles_alertas import catalogo_faro, CATALOGO_LOCAL, CATALOGO_SHA256
 from matching_alertas import prioridad, evaluar
 from motor_alertas import run
 
@@ -27,6 +31,58 @@ def oportunidad(titulo="Adquisición de insumos clínicos",**kw):
     return dict(id=1,codigo="SIM",titulo=titulo,region_codigo=13,elegible_alerta=True,
                 convocatoria="1",fecha_cierre="2026-12-20T12:00:00Z",monto=100000,moneda="CLP",
                 productos_solicitados=None,**kw)
+
+class CatalogoLocalTest(unittest.TestCase):
+    def setUp(self):
+        catalogo_faro.cache_clear()
+        self.addCleanup(catalogo_faro.cache_clear)
+
+    def test_carga_real_sin_red_y_misma_logica(self):
+        import hashlib
+        datos = CATALOGO_LOCAL.read_bytes()
+        self.assertEqual(hashlib.sha256(datos).hexdigest(), CATALOGO_SHA256)
+        esperado = construir_catalogo(datos)
+        with patch("urllib.request.urlopen", side_effect=AssertionError("No usar red")), \
+             patch("socket.create_connection", side_effect=AssertionError("No usar red")):
+            catalogo = catalogo_faro()
+        self.assertTrue(catalogo)
+        self.assertEqual(catalogo, esperado)
+        self.assertEqual(catalogo.senales, esperado.senales)
+        self.assertIs(catalogo_faro(), catalogo)
+
+    def test_independiente_del_directorio_de_trabajo(self):
+        anterior = os.getcwd()
+        with tempfile.TemporaryDirectory() as directorio:
+            try:
+                os.chdir(directorio)
+                self.assertTrue(catalogo_faro())
+            finally:
+                os.chdir(anterior)
+
+    def test_falta_archivo_falla_sin_descargar(self):
+        with tempfile.TemporaryDirectory() as directorio:
+            ruta = Path(directorio) / "faltante.json"
+            with patch("perfiles_alertas.CATALOGO_LOCAL", ruta), \
+                 patch("urllib.request.urlopen", side_effect=AssertionError("No usar red")):
+                with self.assertRaisesRegex(ValueError, "No se pudo leer"):
+                    catalogo_faro()
+
+    def test_archivo_alterado_no_se_usa(self):
+        with tempfile.TemporaryDirectory() as directorio:
+            ruta = Path(directorio) / "alterado.json"
+            ruta.write_bytes(CATALOGO_LOCAL.read_bytes() + b" ")
+            with patch("perfiles_alertas.CATALOGO_LOCAL", ruta):
+                with self.assertRaisesRegex(ValueError, "sin verificar"):
+                    catalogo_faro()
+
+    def test_archivo_demasiado_grande_no_se_usa(self):
+        with tempfile.TemporaryDirectory() as directorio:
+            ruta = Path(directorio) / "grande.json"
+            ruta.write_bytes(b" " * 100001)
+            with patch("perfiles_alertas.CATALOGO_LOCAL", ruta):
+                with self.assertRaisesRegex(ValueError, "sin verificar"):
+                    catalogo_faro()
+
 
 class RubrosAlternativosTest(unittest.TestCase):
     def test_prioridad_baja_y_match_final_inalterado(self):

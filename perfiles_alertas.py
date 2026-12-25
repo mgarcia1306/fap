@@ -2,7 +2,7 @@
 import json
 import hashlib
 from functools import lru_cache
-from urllib.request import urlopen
+from pathlib import Path
 import os
 from http.client import HTTPSConnection
 from urllib.parse import urlencode
@@ -84,19 +84,23 @@ def construir_catalogo(datos):
     return catalogo
 
 
-# Se mantienen referencia inmutable y comprobación SHA-256; actualizar conjuntamente.
+# Copia exacta de faro-web:data/rubros_faro.json en el commit fijado.
+# Actualizar el archivo, el commit y el SHA-256 conjuntamente.
 CATALOGO_COMMIT = "fc534cb22b98f43ee00de9537b2c63d9da320fbc"
 CATALOGO_SHA256 = "aa25c2d7e4b95650416807ece5c988a3292655918736565ec12ef9e9cf05bee2"
+CATALOGO_LOCAL = Path(__file__).resolve().with_name("rubros_faro_v4.json")
 
 
 @lru_cache(maxsize=1)
 def catalogo_faro():
-    url = ("https://raw.githubusercontent.com/mgarcia1306/faro-web/"
-           + CATALOGO_COMMIT + "/data/rubros_faro.json")
-    with urlopen(url,timeout=15) as response:
-        datos = response.read(100001)
+    """Carga la copia local verificada, sin depender de servicios externos."""
+    try:
+        with CATALOGO_LOCAL.open("rb") as archivo:
+            datos = archivo.read(100001)
+    except OSError as exc:
+        raise ValueError("No se pudo leer el catálogo local de FARO") from exc
     if len(datos) > 100000 or hashlib.sha256(datos).hexdigest() != CATALOGO_SHA256:
-        raise ValueError("Catálogo de FARO sin verificar")
+        raise ValueError("Catálogo local de FARO sin verificar")
     return construir_catalogo(datos)
 
 

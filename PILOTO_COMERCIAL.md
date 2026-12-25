@@ -12,7 +12,7 @@ El flujo también admite ejecución manual. Con `entrega_piloto` se admite evalu
 
 Sin `entrega_piloto`, la opción `enriquecer` permite evaluar perfiles activos y encolar sin transporte de correo. Para la revisión privada de la prueba gratuita, ejecutar localmente `python motor_alertas.py --borradores <directorio_privado>` con las dos credenciales independientes. Se preparan borradores sin destinatario para alertas pendientes que ya alcanzaron su turno. Los archivos temporales del runner se descartan. Los datos de clientes no se incluyen en artefactos públicos.
 
-El orden de consulta privilegia productos, rubros y señales parciales, alternando regiones a igualdad de prioridad. El presupuesto compartido es de cinco consultas por 15 minutos. Se comprueban vigencia, exclusiones, monto y cobertura antes de reservar. Las compras sin señal en el título o sin cupo quedan pendientes. Las categorías del catálogo de faro-web están fijadas por commit y SHA-256. Para un rubro reconocido y un producto textual se exige coincidencia de ambos en una misma línea. Los informes identifican la línea pertinente y advierten cuando existen otros productos.
+El orden de consulta privilegia productos, rubros y señales parciales, alternando regiones a igualdad de prioridad. El presupuesto compartido es de cinco consultas por 15 minutos. Se comprueban vigencia, exclusiones, monto y cobertura antes de reservar. Las compras sin señal en el título o sin cupo quedan pendientes. Las categorías del catálogo de faro-web están fijadas por commit y SHA-256; el motor lee la copia local verificada de fap. Para un rubro reconocido y un producto textual se exige coincidencia de ambos en una misma línea. Los informes identifican la línea pertinente y advierten cuando existen otros productos.
 
 ## Restricciones de ChileCompra
 
@@ -161,3 +161,22 @@ se cambian juntos. Para revertir, revertir el cambio completo del motor
 ## Impresión del correo (20-12-2026)
 
 La plantilla de alertas utiliza estilos en línea y bloques fluidos (sin tablas que encierren todo el contenido), con dimensiones HTML explícitas para ambas imágenes CID. Las imágenes de `templates/` se optimizan físicamente (cabecera a 240 px y pie a 90 px) para que no ocupen la página si el cliente de correo elimina estilos o atributos. Los originales de mayor resolución no se requieren en el reporte. El archivo Excel y los datos comerciales se mantienen. La prueba automatizada elimina la hoja CSS y comprueba dimensiones intrínsecas, atributos HTML, enlace y adjunto. La vista de impresión exacta de cada cliente debe comprobarse con un correo real; no se garantiza que Gmail mantenga los saltos de página.
+
+
+## Catálogo local verificado (25-12-2026)
+
+El catálogo oficial sigue siendo `faro-web/data/rubros_faro.json` en el
+commit indicado por `CATALOGO_COMMIT` de `perfiles_alertas.py`. En fap
+se incluye una copia exacta, `rubros_faro_v4.json`, idéntica a la del
+Laboratorio del Centro de Control. Bestia 2 la carga desde el directorio
+del módulo, comprueba su tamaño y SHA-256, y conserva el resultado en
+caché durante cada proceso. No hace descargas en tiempo de ejecución ni
+recurre a un catálogo sin verificar si el archivo falta o está alterado.
+
+Al cambiar la versión oficial, copiar sus bytes exactos (sin reformatear)
+a `rubros_faro_v4.json`, actualizar `CATALOGO_COMMIT` y
+`CATALOGO_SHA256` en el mismo commit y ejecutar
+`python -m unittest discover -b -v`. Comprobar también que el catálogo
+del Laboratorio coincide. `.gitattributes` preserva los bytes al hacer
+checkout en Windows y Linux. No se modifican el algoritmo de coincidencias,
+los perfiles, las alertas ni las bases de datos.
