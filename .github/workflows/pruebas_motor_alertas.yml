@@ -11,6 +11,9 @@ on:
       - entrega_piloto.py
       - matching_alertas.py
       - perfiles_alertas.py
+      - rubros_faro_v4.json
+      - .gitattributes
+      - test_rubros_alternativos.py
       - reporte_alertas.py
       - test_*alertas.py
       - test_piloto_comercial.py
