@@ -45,7 +45,13 @@ jobs:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PYTHONUNBUFFERED: '1'
-        run: python monitor_supabase.py --modo actualidad
+        run: |
+          if [ -x /usr/bin/time ]; then
+            /usr/bin/time -v python monitor_supabase.py --modo actualidad
+          else
+            echo 'AVISO: GNU time no disponible; ejecutando sin medir RAM.'
+            python monitor_supabase.py --modo actualidad
+          fi
 
   regiones:
     needs: [reciente, comercial]
@@ -68,7 +74,13 @@ jobs:
           SUPABASE_URL: https://kqoxbbhazxlnqifzvfzh.supabase.co
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PYTHONUNBUFFERED: '1'
-        run: python monitor_supabase.py --modo regiones
+        run: |
+          if [ -x /usr/bin/time ]; then
+            /usr/bin/time -v python monitor_supabase.py --modo regiones
+          else
+            echo 'AVISO: GNU time no disponible; ejecutando sin medir RAM.'
+            python monitor_supabase.py --modo regiones
+          fi
 
   comercial:
     needs: reciente

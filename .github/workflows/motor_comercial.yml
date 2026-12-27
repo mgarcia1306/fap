@@ -87,4 +87,10 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           CHILECOMPRA_TICKET: ${{ github.event_name != 'schedule' && !inputs.solo_cola && secrets.CHILECOMPRA_TICKET || '' }}
-        run: python entrega_piloto.py
+        run: |
+          if [ -x /usr/bin/time ]; then
+            /usr/bin/time -v python entrega_piloto.py
+          else
+            echo 'AVISO: GNU time no disponible; ejecutando sin medir RAM.'
+            python entrega_piloto.py
+          fi
