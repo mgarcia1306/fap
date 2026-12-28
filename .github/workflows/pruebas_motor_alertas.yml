@@ -10,6 +10,10 @@ on:
       - motor_alertas.py
       - entrega_piloto.py
       - matching_alertas.py
+      - evaluacion_incremental.py
+      - test_evaluacion_incremental.py
+      - supabase/sql/faro_encolar_lote.sql
+      - supabase/sql/test_faro_encolar_lote.sql
       - perfiles_alertas.py
       - rubros_faro_v4.json
       - .gitattributes
@@ -36,3 +40,25 @@ jobs:
         run: |
           python -m pip install openpyxl==3.1.5
           python -m unittest discover -b -v
+      - name: Encolado por lotes en PostgreSQL temporal sin credenciales
+        run: |
+          python -m pip install 'psycopg[binary]>=3.2,<4' 'pgserver==0.1.4'
+          python - <<'PY'
+          import tempfile
+          from pathlib import Path
+          import pgserver
+          import psycopg
+          sql = Path('supabase/sql')
+          prueba = (sql / 'test_faro_encolar_lote.sql').read_text()
+          prueba = prueba.replace('\\set ON_ERROR_STOP on\n', '').replace(
+              '\\ir faro_encolar_lote.sql', (sql / 'faro_encolar_lote.sql').read_text())
+          with tempfile.TemporaryDirectory() as tmp:
+              pg = pgserver.get_server(Path(tmp) / 'datos')
+              try:
+                  with psycopg.connect(pg.get_uri(), autocommit=True) as db:
+                      db.execute(prueba)
+                      assert db.execute("SELECT to_regclass('public.faro_alertas') IS NULL").fetchone()[0]
+              finally:
+                  pg.cleanup()
+          print('Encolado por lotes: SQL ejecutado y validado en PostgreSQL temporal')
+          PY

@@ -126,5 +126,81 @@ class DetallesLimitados(unittest.TestCase):
         fetch.assert_not_called()
 
 
+class EncoladoPorLotes(unittest.TestCase):
+    def escenario(self):
+        from datetime import datetime,timezone
+        db=FakeDB()
+        db.ids=range(1,71)
+        db.saved=[dict(oportunidad_id=i,productos_solicitados=[dict(nombre="ferreteria")]) for i in db.ids]
+        perfiles=[dict(id=f"FICTICIO-{i}",activo=True,regiones=[14],plan="premium",
+                       horarios=None,terminos=["ferreteria"]) for i in range(3)]
+        base=db.request
+        db.llamadas=[]
+        def consulta(tabla,method="GET",params=None,data=None):
+            if tabla=="rpc/faro_encolar_lote":
+                lote=data["p_alertas"]
+                db.llamadas.append(len(lote))
+                self.assertLessEqual(len(lote),100)
+                return sum(base("rpc/faro_encolar","POST",data=a) for a in lote)
+            if tabla=="rpc/faro_encolar":
+                db.llamadas.append(1)
+            return base(tabla,method,params,data)
+        db.request=consulta
+        return db,dict(perfiles=perfiles,ahora=datetime(2026,12,28,tzinfo=timezone.utc),persistir=True)
+
+    def test_lotes_equivalentes_deduplicados_y_acotados(self):
+        original,args=self.escenario()
+        optimizado,_=self.escenario()
+        # Mezclar nuevas y ya reservadas; una repetición no crea más alertas.
+        original.alertas.add(("FICTICIO-0",1,1))
+        optimizado.alertas=set(original.alertas)
+        a=run(original,**args)
+        b=run(optimizado,**args,encolar_por_lotes=True)
+        self.assertEqual(original.alertas,optimizado.alertas)
+        self.assertEqual((a["coincidencias"],a["encoladas"]),(210,209))
+        self.assertEqual({k:v for k,v in a.items() if k!="llamadas_encolar"},
+                         {k:v for k,v in b.items() if k!="llamadas_encolar"})
+        self.assertEqual((a["llamadas_encolar"],b["llamadas_encolar"]),(210,3))
+        self.assertEqual(optimizado.llamadas,[100,100,10])
+        repetida=run(optimizado,**args,encolar_por_lotes=True)
+        self.assertEqual(repetida["encoladas"],0)
+        optimizado.llamado="2"
+        segundo=run(optimizado,**args,encolar_por_lotes=True)
+        self.assertEqual(segundo["encoladas"],210)
+
+    def test_simulacion_no_escribe_con_opcion_activa(self):
+        db,args=self.escenario()
+        args["persistir"]=False
+        resultado=run(db,**args,encolar_por_lotes=True)
+        self.assertEqual(resultado["coincidencias"],210)
+        self.assertEqual(resultado["llamadas_encolar"],0)
+        self.assertFalse(db.llamadas)
+
+    def test_respuesta_incierta_no_reintenta(self):
+        from unittest.mock import Mock
+        from motor_alertas import Encolador
+        db=Mock()
+        db.request.side_effect=TimeoutError("simulado")
+        resumen=dict(llamadas_encolar=0,encoladas=0)
+        with self.assertRaises(TimeoutError):
+            with Encolador(db,resumen,True) as encolador:
+                encolador.agregar({"p_id":1})
+                encolador.agregar({"p_id":2})
+        db.request.assert_called_once()
+        self.assertEqual(resumen,dict(llamadas_encolar=1,encoladas=0))
+
+    def test_respuesta_no_numerica_rechazada(self):
+        from unittest.mock import Mock
+        from motor_alertas import Encolador
+        for respuesta in (True,"2",3,-1,None):
+            db=Mock()
+            db.request.return_value=respuesta
+            with self.assertRaises(ValueError):
+                with Encolador(db,dict(llamadas_encolar=0,encoladas=0),True) as encolador:
+                    encolador.agregar({"p_id":1})
+                    encolador.agregar({"p_id":2})
+            db.request.assert_called_once()
+
+
 if __name__=="__main__":
     unittest.main()
