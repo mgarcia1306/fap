@@ -1,26 +1,61 @@
 """Coincidencia comercial pura: no envía correos ni consulta APIs."""
 import re
 import unicodedata
+from functools import lru_cache
+
+# Sólo se reutilizan transformaciones puras de cadenas cortas, no decisiones
+# comerciales, perfiles, versiones ni resultados de entrega. RAM acotada:
+# las descripciones largas se calculan sin conservarlas entre evaluaciones.
+_MAX_CACHE_TEXTO = 512
+
+def _normalizar_str(texto):
+    return "".join(c for c in unicodedata.normalize("NFKD",texto.casefold()) if not unicodedata.combining(c))
+
+_normalizar_cache = lru_cache(maxsize=2048)(_normalizar_str)
 
 def normalizar(texto):
-    return "".join(c for c in unicodedata.normalize("NFKD",str(texto or "").casefold()) if not unicodedata.combining(c))
+    texto = str(texto or "")
+    if len(texto) <= _MAX_CACHE_TEXTO:
+        return _normalizar_cache(texto)
+    return _normalizar_str(texto)
+
+
+@lru_cache(maxsize=4096)
+def _codigo_coincide_cache(codigo, filtro):
+    if not re.fullmatch(r"[0-9]{8}",codigo) or not re.fullmatch(r"[0-9]{2}(?:[0-9]{2}){0,3}",filtro):
+        return False
+    return codigo.startswith(filtro)
 
 def codigo_coincide(codigo, filtro):
     codigo, filtro = str(codigo), str(filtro)
-    if not re.fullmatch(r"[0-9]{8}",codigo) or not re.fullmatch(r"[0-9]{2}(?:[0-9]{2}){0,3}",filtro):
+    if len(codigo)!=8 or len(filtro) not in (2,4,6,8):
         return False
     # Los prefijos explícitos representan segmento, familia, clase o producto.
-    return codigo.startswith(filtro)
+    return _codigo_coincide_cache(codigo,filtro)
+
+def _calcular_palabras(valor):
+    # No convertir «gas» en «ga» ni buscar subcadenas dentro de otras palabras.
+    return frozenset(w[:-1] if len(w)>4 and w.endswith(("as","os","es")) else w
+            for w in re.findall(r"[a-z0-9]+", normalizar(valor))
+            if w not in {"de","del","la","las","los","el","en","y","con","para"})
+
+
+_palabras_cache = lru_cache(maxsize=2048)(_calcular_palabras)
+
+def _tokens(valor):
+    valor = str(valor or "")
+    if len(valor) <= _MAX_CACHE_TEXTO:
+        return _palabras_cache(valor)
+    return _calcular_palabras(valor)
+
 
 def palabras(valor):
-    # No convertir «gas» en «ga» ni buscar subcadenas dentro de otras palabras.
-    return {w[:-1] if len(w)>4 and w.endswith(("as","os","es")) else w
-            for w in re.findall(r"[a-z0-9]+", normalizar(valor))
-            if w not in {"de","del","la","las","los","el","en","y","con","para"}}
+    # Mantener el contrato público de conjunto mutable, sin compartirlo.
+    return set(_tokens(valor))
 
 
 def coincide(termino, texto):
-    tokens = palabras(termino)
+    tokens = _tokens(termino)
     return bool(tokens) and tokens <= texto
 
 
@@ -29,7 +64,7 @@ def excluido(perfil, valores):
         texto = normalizar(valor)
         for x in perfil.get("excluir",[]):
             clave = normalizar(x).strip()
-            if clave and (clave in texto or coincide(x,palabras(texto))):
+            if clave and (clave in texto or coincide(x,_tokens(texto))):
                 return True
     return False
 
@@ -41,7 +76,7 @@ def prioridad(perfil, fila):
         return -1
     if perfil.get("regiones") and fila.get("region_codigo") not in perfil["regiones"]:
         return -1
-    titulo = palabras(fila.get("titulo"))
+    titulo = _tokens(fila.get("titulo"))
     if excluido(perfil,[fila.get("titulo")]):
         return -1
     if perfil.get("monto_min") or perfil.get("monto_max") is not None:
@@ -58,7 +93,7 @@ def prioridad(perfil, fila):
         return 3
     if any(codigo_coincide(w,c) for w in titulo for c in perfil.get("unspsc",[])):
         return 3
-    if any(palabras(t) & titulo for t in terminos):
+    if any(_tokens(t) & titulo for t in terminos):
         return 2
     # Sinónimos y términos del catálogo sólo elevan la prioridad de consulta.
     # No modifican evaluar(), ni el criterio final de productos y categorías.
@@ -76,7 +111,7 @@ def evaluar(perfil, oportunidad, detalle):
               ("nombre_producto","nombre","descripcion","especificaciones")) for p in productos]
     if excluido(perfil,[detalle.get("descripcion"),*textos]):
         return False
-    lineas = [palabras(t) for t in textos]
+    lineas = [_tokens(t) for t in textos]
     # Cuando hay productos concretos, el rubro ordena la búsqueda sin ampliar el envío.
     filtros = perfil.get("codigos_producto",[])
     if not filtros and not perfil.get("terminos"):

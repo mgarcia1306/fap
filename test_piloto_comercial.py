@@ -420,9 +420,10 @@ class EntregaAutomatica(unittest.TestCase):
         f=dict(id=42,convocatoria="1",reapertura_id=8,fecha_cierre="2099-12-01T12:00:00Z",
                region_codigo=5,elegible_alerta=True,version="abc",productos_solicitados=[dict(nombre="aseo")])
         db=Mock()
-        db.request.return_value=[dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,plan="prueba",disponible_at="2026-11-30T12:00:00Z")]
+        alerta=dict(oportunidad_id=42,convocatoria=1,reapertura_id=8,plan="prueba",disponible_at="2026-11-30T12:00:00Z")
+        db.request.side_effect=lambda tabla, **kwargs: [f] if tabla=="faro_candidatos" else [alerta]
         with patch("entrega_piloto.run",return_value={"errores":0,"coincidencias":0}) as motor, \
-             patch("entrega_piloto.candidatos",return_value=[f]), patch("smtplib.SMTP_SSL"), \
+             patch("entrega_piloto.candidatos") as barrido, patch("smtplib.SMTP_SSL"), \
              patch("entrega_piloto.entregar",return_value="sin oportunidades nuevas") as enviar, \
              patch.dict("os.environ",{"CHILECOMPRA_TICKET":"x","SMTP_PASSWORD":"y"}):
             ciclo(db,[(p,"Piloto",ORIGEN)],"programado")
@@ -430,6 +431,30 @@ class EntregaAutomatica(unittest.TestCase):
             self.assertFalse(motor.call_args.kwargs["inmediato"])
             enviar.assert_called_once()
             self.assertEqual(enviar.call_args.args[-2: ],([f],True))
+            barrido.assert_not_called()
+            self.assertEqual(db.request.call_args_list[0].args[0],"faro_alertas")
+            self.assertEqual(db.request.call_args_list[1].kwargs["params"]["id"],"in.(42)")
+
+    def test_fichas_pendientes_lotes_y_cache_compartida(self):
+        from entrega_piloto import fichas_pendientes
+        db=Mock()
+        def consulta(tabla,params):
+            self.assertEqual(tabla,"faro_candidatos")
+            self.assertEqual(params["productos_solicitados"],"not.is.null")
+            ids=list(map(int,params["id"][4:-1].split(",")))
+            self.assertLessEqual(len(ids),100)
+            return [dict(id=i,productos_solicitados=[dict(nombre="aseo")]) for i in ids if i!=201]
+        db.request.side_effect=consulta
+        cache={}
+        primera=fichas_pendientes(db,[dict(oportunidad_id=i) for i in range(1,202)],cache)
+        self.assertEqual([f["id"] for f in primera],list(range(1,201)))
+        self.assertEqual(db.request.call_count,3)
+        segunda=fichas_pendientes(db,[dict(oportunidad_id=i) for i in (1,100,201,202,202)],cache)
+        self.assertEqual([f["id"] for f in segunda],[1,100,202])
+        self.assertEqual(db.request.call_count,4)
+        self.assertEqual(db.request.call_args.kwargs["params"]["id"],"in.(202)")
+        self.assertEqual(fichas_pendientes(db,[],cache),[])
+        self.assertEqual(db.request.call_count,4)
 
 
 class HorariosDinamicos(unittest.TestCase):
@@ -621,7 +646,9 @@ class HorariosDinamicos(unittest.TestCase):
              patch("smtplib.SMTP_SSL") as smtp:
             ciclo(db,[(p,"Prueba",ORIGEN)],"cola")
             motor.assert_not_called()
-            cache.assert_called_once_with(db,perfiles=[p],solo_cache=True)
+            cache.assert_not_called()
+            db.request.assert_called_once()
+            self.assertEqual(db.request.call_args.args[0],"faro_alertas")
             smtp.assert_not_called()
 
     def test_entrega_una_vez_a_la_una_y_reintento_sin_duplicado(self):
