@@ -180,3 +180,176 @@ a `rubros_faro_v4.json`, actualizar `CATALOGO_COMMIT` y
 del Laboratorio coincide. `.gitattributes` preserva los bytes al hacer
 checkout en Windows y Linux. No se modifican el algoritmo de coincidencias,
 los perfiles, las alertas ni las bases de datos.
+
+## Candidato local: despacho dirigido por la cola (28-12-2026)
+
+Base de referencia: main 9e854c748b13c2111189320f0498c132ba695403.
+En los modos programado y cola, leer primero las alertas pendientes de
+cada perfil y consultar solamente sus oportunidades en faro_candidatos,
+en lotes de hasta 100 identificadores. Compartir las fichas (también las
+ausentes) entre perfiles durante el despacho; no persistir otra caché.
+Sin pendientes no se consulta faro_candidatos durante el despacho.
+Conservar la clave completa de convocatoria y reapertura, filtros
+comerciales, reprogramación por cambios de plan/horario, verificación
+de vigencia antes de SMTP, reservas y estados de entrega. Los modos
+manuales conservan su barrido de caché, y la evaluación comercial
+previa sigue sin cambios. Una etapa cache_entrega se registra por perfil
+programado; deben sumarse sus duraciones al comparar ciclos.
+
+Ensayo aislado: 120 pruebas en la base y 121 en el candidato, aprobadas
+con conexiones de red bloqueadas. Comparación simulada con 5.000 fichas
+vigentes y tres perfiles: 26 consultas a faro_candidatos en el despacho
+anterior frente a 0 con cola vacía, 1 con 10 fichas compartidas, 3 con
+30 fichas distintas; idénticos lotes seleccionados. No incluye consultas
+de la evaluación comercial, del resto de la cola ni la verificación
+final de SMTP. No representa minutos facturados ni medición en Render.
+Sin despliegue, migración de datos ni cambios en producción.
+
+## Candidato local: reutilizar transformaciones de matching (28-12-2026)
+
+Sobre el candidato de despacho por cola, el módulo matching_alertas.py
+reutiliza normalizaciones Unicode, conjuntos inmutables de palabras
+y comparaciones de prefijos UNSPSC mediante cachés LRU acotadas por
+proceso (2.048 normalizaciones, 2.048 conjuntos de palabras, 4.096 pares
+de códigos). Textos de más de 512 caracteres se calculan sin retenerse
+en las cachés. La función pública palabras() sigue devolviendo un
+conjunto mutable independiente. No se guardan decisiones de matching
+ni perfiles, ni se cambia una regla de exclusión, monto, cobertura,
+prioridad, categoría o producto. No requiere inventar un estado
+persistente ni modificar la base.
+
+Pruebas locales: 124 aprobadas con red bloqueada. Comparación directa
+con el original de 9.000 pares perfil/oportunidad, con exclusiones,
+montos y cambios de textos: mismas prioridades, decisiones y 426
+listas de productos coincidentes. Otra prueba de 25.000 pares con
+títulos únicos y descripciones largas: resultados idénticos; CPU
+4,732 s frente a 2,504 s. Las cifras sólo corresponden a los escenarios
+sintéticos del motor, no a latencia real de GitHub/Render.
+
+Repetición del benchmark del 27-12-2026 con el mismo script, fixture
+verificado de laboratorio (606d30c54d2d2322fc10a1e131e2c5c73786094f),
+y ambos motores ejecutados nuevamente en procesos independientes:
+5.000 oportunidades por escenario, sin red ni escrituras. Una ejecución
+por variante. Todos los contadores funcionales coinciden.
+
+| Perfiles | Caché de detalle | CPU anterior (s) | CPU nuevo (s) | RSS pico anterior (MiB) | RSS pico nuevo (MiB) | Coincidencias idénticas |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 variados | 12% | 0,583 | 0,097 | 28,29 | 29,64 | 243 |
+| 100 variados | 12% | 18,330 | 3,296 | 55,58 | 56,95 | 4.022 |
+| 100 similares | 12% | 16,685 | 2,667 | 55,63 | 56,05 | 9.366 |
+| 100 variados | 100% | 56,031 | 11,276 | 57,42 | 58,70 | 33.212 |
+
+RSS es el máximo del proceso, no del contenedor. Los datos repetidos
+del fixture favorecen la reutilización de texto; el escenario con títulos
+únicos muestra un ahorro menor. Ningún porcentaje se extrapola a la
+facturación ni a las consultas reales. No se desplegó ni modificó main.
+
+## Candidato local: encolado de coincidencias por lotes (28-12-2026)
+
+La opción FARO_ENCOLAR_LOTE=1 habilita envíos de hasta 100 coincidencias
+por llamada a faro_encolar_lote; una coincidencia aislada conserva la RPC
+individual. Por defecto la opción está desactivada y no se requiere el
+SQL nuevo. El contador llamadas_encolar separa las llamadas a Supabase
+de las coincidencias y las nuevas reservas. Se vacían lotes antes de
+consultar fichas sin caché y al terminar la evaluación; una respuesta
+incierta no dispara un reintento individual en el mismo ciclo.
+
+La propuesta SQL no crea tablas. Conserva las validaciones de versión,
+convocatoria, detalle y cierre de faro_encolar y calcula la reapertura
+vigente en la misma sentencia. Excluye alertas ya existentes por su
+clave completa sin modificar estados, planes ni horarios y conserva
+ON CONFLICT DO NOTHING como protección concurrente. Solo service_role
+recibe EXECUTE. No se cambian los procesos de entrega ni de retención.
+
+Validación Python: 128 pruebas aprobadas sin red. Simulación con 210
+coincidencias: 210 llamadas individuales frente a 3 agrupadas; mismos
+registros nuevos, duplicados y segundos llamados. Reutilizando el
+benchmark de 5.000 candidatas, 100 perfiles variados y 12% de detalle
+en caché: 4.022 coincidencias, 4.022 llamadas frente a 41. En la
+repetición no se crearon nuevas alertas en ninguno de los motores.
+La base fue simulada, por lo que la reducción de llamadas no demuestra
+tiempo de CPU, latencia, rendimiento SQL ni ejecución real de la RPC.
+
+Pendiente obligatorio antes de habilitar: ejecutar
+supabase/sql/test_faro_encolar_lote.sql en un PostgreSQL local vacío
+con psql, y contrastar en una copia de radar_faro con su vista,
+restricciones y roles reales, incluidos cambios concurrentes de versión
+y reapertura. En este entorno no hay servidor/cliente PostgreSQL; el
+SQL y su prueba no se han ejecutado. No aplicar el SQL de prueba en
+producción. Solo después de aprobación: migrar la función en radar_faro,
+validar privilegios, habilitar la opción en pruebas y verificar antes
+de un despliegue comercial. Deshabilitar FARO_ENCOLAR_LOTE restaura
+las llamadas individuales sin modificar ninguna alerta.
+
+## Candidato local: evaluación incremental (28-12-2026)
+
+Activación opcional: FARO_ESTADO_INCREMENTAL=/ruta/privada/estado.json.gz
+(en un directorio preexistente). Por defecto no se habilita ni se escribe
+estado. No se crean tablas en Supabase. El estado comprimido conserva por
+oportunidad una huella del registro completo y dos vectores de bytes
+(prioridad y coincidencia, con valor desconocido), nunca el texto original
+del perfil o ficha. Se comprueba la huella de las reglas de matching y
+del módulo de estado, versión de Python/Unicode y el conjunto ORDENADO
+de perfiles completos (incluido catálogo aplicado). Un cambio en cualquier
+perfil, alta o regla invalida el conjunto entero por seguridad. Una
+oportunidad nueva, modificada, reabierta o con detalle cambiado se evalúa
+de nuevo; un detalle aún desconocido sigue entrando al circuito normal de
+consulta y no se registra como un resultado negativo definitivo.
+
+Se conserva la evaluación de turno, vencimiento y cierre en cada ciclo,
+la priorización/rotación de solicitudes, la cola de entrega independiente
+y el encolado idempotente de coincidencias, aun si ya se conocía el match.
+Los resultados de una ficha recién descargada no se reutilizan hasta
+confirmar la ficha correspondiente en la vista. El checkpoint sólo se
+guarda al terminar sin errores; no se avanza por excepción de encolado.
+El archivo se reemplaza de forma atómica con permisos privados, se poda a
+las candidatas vigentes del ciclo completo y se limita a 10.000 fichas,
+200 perfiles y 16 MiB sin comprimir. Exceder límites, una huella distinta,
+un estado ilegible o corrupto, o una ruta no privada conduce a una
+evaluación segura sin reutilización (se advierte sin exponer rutas).
+El control de integridad protege ante corrupción accidental, no ante
+alteraciones deliberadas de un archivo accesible a terceros.
+
+No conservar el checkpoint en Git, artefactos públicos, ni cachés
+compartidas. La ruta debe persistir de manera privada entre ejecuciones.
+Si desaparece, se hace una evaluación completa. Sigue pendiente decidir
+el almacenamiento duradero al migrar de runner; no se ha configurado
+ninguno en producción. El mecanismo no guarda ni sustituye alertas
+ni resultados de SMTP y no requiere habilitar el RPC por lotes.
+
+Runtime simulado: reusar el benchmark y datos sintéticos de 27-12-2026,
+procesos independientes para cada ciclo, sin red, sin escritura en BD,
+5.000 fichas iniciales y luego 30 nuevas + 20 modificadas. Una ejecución
+por variante. CPU incluye lectura y escritura de checkpoint cuando
+corresponde. Los contadores comerciales coincidieron con el barrido
+completo. Las consultas a faro_candidatos no disminuyen en este diseño:
+se sigue capturando toda la vista para detectar cualquier cambio.
+
+| Perfiles / detalle en caché | CPU completo (s) | CPU primer ciclo (s) | CPU estable (s) | CPU completo tras cambios (s) | CPU incremental tras cambios (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 variados / 12% | 0,098 | 0,132 | 0,055 | 0,098 | 0,064 |
+| 100 variados / 12% | 3,233 | 3,342 | 0,763 | 3,276 | 0,827 |
+| 100 variados / 100% | 11,417 | 11,658 | 0,869 | 11,601 | 0,948 |
+
+Ciclo estable de 100/12%: 500.000 prioridades y 49.696 evaluaciones
+reutilizadas, mismo total de 4.022 coincidencias; checkpoint 286.708
+bytes y RSS pico 67,10 MiB (completo 57,13 MiB). Con 50 fichas nuevas
+o cambiadas se calcularon sólo 5.000 prioridades y 535 evaluaciones,
+con el mismo total de 4.046 coincidencias. Con detalle completo el
+checkpoint estable ocupa 302.422 bytes y el ciclo estable reutiliza
+411.256 evaluaciones; RSS 68,80 MiB frente a 58,88 MiB. El primer ciclo
+es algo más costoso por construir el checkpoint. Estas mediciones no
+equivalen a tiempos de red, facturación ni consumo real en Render.
+
+137 pruebas Python aprobadas con conexiones de red bloqueadas, incluidas
+las nueve pruebas nuevas de equivalencia, reapertura, cambios, horarios,
+detalles pendientes, corrupción, permisos, poda y fallo de escritura.
+El SQL de la optimización previa permanece pendiente de integración.
+No se modificó main ni ninguna base ni automatización activa.
+
+En una comparación adicional con encolado simulado de 100 perfiles
+y 5.000 candidatas (12% de detalle), los dos motores produjeron las
+4.022 claves de alerta en el mismo orden en el ciclo inicial y estable.
+Tras reabrir una ficha conservando su versión de origen, ambos
+produjeron exactamente 7 reservas nuevas y el conjunto de alertas
+idéntico. El RPC por lotes se simuló; no ejecutó su SQL.

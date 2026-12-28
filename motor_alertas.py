@@ -11,6 +11,7 @@ from urllib.parse import quote
 from monitor_supabase import Store, API_URL, parse_dt, fecha_chile
 from matching_alertas import evaluar, clave_alerta, prioridad
 from perfiles_alertas import cargar_perfiles, proxima_entrega, URL_RADAR
+from evaluacion_incremental import EstadoIncremental
 
 def huella(raw):
     return hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -104,20 +105,61 @@ def alternar_regiones(filas, ahora):
             regiones.append(region)
 
 
+class Encolador:
+    """Agrupa intentos sin cambiar la identidad ni el turno de una alerta."""
+    LIMITE = 100
+
+    def __init__(self,db,result,por_lotes):
+        self.db, self.result, self.por_lotes = db,result,por_lotes
+        self.pendientes = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self,*exc):
+        # Conservar el progreso previo aun si una ficha posterior falla.
+        self.vaciar()
+
+    def agregar(self,args):
+        self.pendientes.append(args)
+        if not self.por_lotes or len(self.pendientes)>=self.LIMITE:
+            self.vaciar()
+
+    def vaciar(self):
+        lote, self.pendientes = self.pendientes, []
+        if not lote:
+            return
+        self.result["llamadas_encolar"] += 1
+        if len(lote)==1:
+            cantidad = int(self.db.request("rpc/faro_encolar","POST",data=lote[0]))
+        else:
+            # No reintentar individualmente una respuesta incierta: la
+            # transacción puede haberse confirmado; la clave SQL conserva
+            # la idempotencia en el siguiente ciclo.
+            cantidad = self.db.request("rpc/faro_encolar_lote","POST",data={"p_alertas":lote})
+            if type(cantidad) is not int or not 0<=cantidad<=len(lote):
+                raise ValueError("Respuesta de encolado por lotes inválida")
+        self.result["encoladas"] += cantidad
+
+
 def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_detail,
-        perfiles=None, persistir=False, ahora=None, inmediato=False):
+        perfiles=None, persistir=False, ahora=None, inmediato=False, encolar_por_lotes=False,
+        estado_incremental=None):
     if not 0 <= limite <= 5:
         raise ValueError("Límite piloto: 0 a 5")
     if ejecutar and not ticket:
         raise ValueError("Falta ticket")
     ahora = ahora or datetime.now(timezone.utc)
     result = dict.fromkeys(("candidatos","cache","pendientes","consultas","guardados","errores",
-                            "coincidencias","encoladas","descartadas","sin_senal","desactualizadas","aplazadas","desde_api"), 0)
+                            "coincidencias","encoladas","descartadas","sin_senal","desactualizadas","aplazadas","desde_api",
+                            "llamadas_encolar","prioridades_calculadas","prioridades_reutilizadas",
+                            "evaluaciones_calculadas","evaluaciones_reutilizadas"), 0)
     if perfiles == []:
         return result
     presupuesto_agotado = False
     with etapa("candidatas"):
         filas = candidatos(db, region, perfiles)
+    estado = EstadoIncremental.abrir(estado_incremental,perfiles,filas,region,inmediato)
     turnos = {p["id"]: ahora if inmediato else proxima_entrega(p,ahora) for p in perfiles or []}
     grupos = defaultdict(list)
     por_fila = {}
@@ -126,17 +168,22 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
         if str(row["convocatoria"]) not in ("1","2"):
             result["pendientes"] += 1
             continue
+        registro = estado.fila(row) if estado else None
         compatibles = []
         nivel = 1 if perfiles is None else 0
-        for perfil in perfiles or []:
-            puntos = prioridad(perfil,row)
+        for i,perfil in enumerate(perfiles or []):
+            if registro is None:
+                result["prioridades_calculadas"] += 1
+                puntos = prioridad(perfil,row)
+            else:
+                puntos = registro.prioridad(i,lambda:prioridad(perfil,row),result)
             if puntos < 0:
                 continue
             disponible = turnos[perfil["id"]]
             if ((perfil.get("vence") and disponible >= perfil["vence"])
                     or disponible >= fecha_chile(row["fecha_cierre"])):
                 continue
-            compatibles.append((perfil,disponible))
+            compatibles.append((i,perfil,disponible))
             nivel = max(nivel,puntos)
         if perfiles is not None and not compatibles:
             result["descartadas"] += 1
@@ -153,63 +200,73 @@ def run(db, region=None, limite=5, ejecutar=False, ticket=None, fetch=fetch_deta
     # Caché vigente primero. Alternar regiones sólo entre compras de igual prioridad.
     orden = (row for nivel in sorted(grupos,reverse=True)
              for row in alternar_regiones(grupos[nivel],ahora))
-    for row in orden:
-        compatibles = por_fila[row["id"]]
-        detail = row
-        if row["productos_solicitados"] is None:
-            result["pendientes"] += 1
-            if not ejecutar or presupuesto_agotado or result["consultas"] >= limite:
-                continue
-            args = {"p_id":row["id"], "p_version":row["version"]}
-            def intento():
-                result["consultas"] += 1
-                return fetch(ticket,row["codigo"])
-            try:
-                respuesta = consultar(db,"detalle",intento,reserva=args)
-                result["desde_api"] += 1
-                detail = detalle_minimo(respuesta,row["codigo"])
-                if perfiles is not None and not vigente(respuesta["payload"],row):
-                    result["desactualizadas"] += 1
+    with Encolador(db,result,encolar_por_lotes) as encolador:
+        for row in orden:
+            compatibles = por_fila[row["id"]]
+            detail = row
+            if row["productos_solicitados"] is None:
+                # Confirmar las coincidencias en caché antes de consultar detalles.
+                encolador.vaciar()
+                result["pendientes"] += 1
+                if not ejecutar or presupuesto_agotado or result["consultas"] >= limite:
                     continue
-            except SinReserva:
-                presupuesto_agotado = db.request("faro_cupos_detalle")[0]["libres"] == 0
+                args = {"p_id":row["id"], "p_version":row["version"]}
+                def intento():
+                    result["consultas"] += 1
+                    return fetch(ticket,row["codigo"])
+                try:
+                    respuesta = consultar(db,"detalle",intento,reserva=args)
+                    result["desde_api"] += 1
+                    detail = detalle_minimo(respuesta,row["codigo"])
+                    if perfiles is not None and not vigente(respuesta["payload"],row):
+                        result["desactualizadas"] += 1
+                        continue
+                except SinReserva:
+                    presupuesto_agotado = db.request("faro_cupos_detalle")[0]["libres"] == 0
+                    continue
+                except PausaAPI as exc:
+                    result["aplazadas"] += 1
+                    result["restriccion"] = str(exc)
+                    presupuesto_agotado = True
+                    continue
+                except Exception as exc:
+                    result["tipo_error"] = type(exc).__name__
+                    if getattr(exc,"code",None):
+                        result["estado_http"] = exc.code
+                    result["errores"] += 1
+                    presupuesto_agotado = True
+                    continue
+                if not db.request("rpc/faro_guardar_detalle","POST",data=dict(args,
+                        p_cambio=row["fecha_ultimo_cambio"],p_detalle=detail)):
+                    continue
+                result["guardados"] += 1
+                result["pendientes"] -= 1
+            else:
+                result["cache"] += 1
+            if not detail.get("productos_solicitados"):
+                result["pendientes"] += 1
                 continue
-            except PausaAPI as exc:
-                result["aplazadas"] += 1
-                result["restriccion"] = str(exc)
-                presupuesto_agotado = True
-                continue
-            except Exception as exc:
-                result["tipo_error"] = type(exc).__name__
-                if getattr(exc,"code",None):
-                    result["estado_http"] = exc.code
-                result["errores"] += 1
-                presupuesto_agotado = True
-                continue
-            if not db.request("rpc/faro_guardar_detalle","POST",data=dict(args,
-                    p_cambio=row["fecha_ultimo_cambio"],p_detalle=detail)):
-                continue
-            result["guardados"] += 1
-            result["pendientes"] -= 1
-        else:
-            result["cache"] += 1
-        if not detail.get("productos_solicitados"):
-            result["pendientes"] += 1
-            continue
-        hubo_match = False
-        for perfil,disponible in compatibles:
-            if not evaluar(perfil,row,detail):
-                continue
-            hubo_match = True
-            cliente, oid, llamado = clave_alerta(perfil["id"],row["id"],int(row["convocatoria"]))
-            result["coincidencias"] += 1
-            if persistir:
-                creada = db.request("rpc/faro_encolar","POST",data={
-                    "p_cliente":cliente,"p_id":oid,"p_llamado":llamado,"p_version":row["version"],
-                    "p_plan":perfil["plan"],"p_fecha":disponible.isoformat()})
-                result["encoladas"] += int(creada)
-        if perfiles is not None and not hubo_match:
-            result["descartadas"] += 1
+            hubo_match = False
+            registro = estado.actuales.get(row["id"]) if estado and detail is row else None
+            for i,perfil,disponible in compatibles:
+                if registro is None:
+                    result["evaluaciones_calculadas"] += 1
+                    coincide = evaluar(perfil,row,detail)
+                else:
+                    coincide = registro.evaluar(i,lambda:evaluar(perfil,row,detail),result)
+                if not coincide:
+                    continue
+                hubo_match = True
+                cliente, oid, llamado = clave_alerta(perfil["id"],row["id"],int(row["convocatoria"]))
+                result["coincidencias"] += 1
+                if persistir:
+                    encolador.agregar({
+                        "p_cliente":cliente,"p_id":oid,"p_llamado":llamado,"p_version":row["version"],
+                        "p_plan":perfil["plan"],"p_fecha":disponible.isoformat()})
+            if perfiles is not None and not hubo_match:
+                result["descartadas"] += 1
+    if estado and not result["errores"]:
+        estado.guardar()
     return result
 
 def main():
@@ -226,7 +283,9 @@ def main():
     perfiles = cargar_perfiles()
     with etapa("evaluacion"):
         resultado = run(Store(),a.region,a.limite,a.enriquecer,os.getenv("CHILECOMPRA_TICKET"),
-                    perfiles=perfiles,persistir=a.encolar)
+                    perfiles=perfiles,persistir=a.encolar,
+                    encolar_por_lotes=os.getenv("FARO_ENCOLAR_LOTE")=="1",
+                    estado_incremental=os.getenv("FARO_ESTADO_INCREMENTAL"))
     resultado["perfiles_elegibles"] = len(perfiles)
     if a.borradores and perfiles:
         from reporte_alertas import preparar_pendientes
