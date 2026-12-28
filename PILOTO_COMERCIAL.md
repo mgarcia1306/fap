@@ -180,3 +180,66 @@ a `rubros_faro_v4.json`, actualizar `CATALOGO_COMMIT` y
 del Laboratorio coincide. `.gitattributes` preserva los bytes al hacer
 checkout en Windows y Linux. No se modifican el algoritmo de coincidencias,
 los perfiles, las alertas ni las bases de datos.
+
+## Candidato local: despacho dirigido por la cola (28-12-2026)
+
+Base de referencia: main 9e854c748b13c2111189320f0498c132ba695403.
+En los modos programado y cola, leer primero las alertas pendientes de
+cada perfil y consultar solamente sus oportunidades en faro_candidatos,
+en lotes de hasta 100 identificadores. Compartir las fichas (también las
+ausentes) entre perfiles durante el despacho; no persistir otra caché.
+Sin pendientes no se consulta faro_candidatos durante el despacho.
+Conservar la clave completa de convocatoria y reapertura, filtros
+comerciales, reprogramación por cambios de plan/horario, verificación
+de vigencia antes de SMTP, reservas y estados de entrega. Los modos
+manuales conservan su barrido de caché, y la evaluación comercial
+previa sigue sin cambios. Una etapa cache_entrega se registra por perfil
+programado; deben sumarse sus duraciones al comparar ciclos.
+
+Ensayo aislado: 120 pruebas en la base y 121 en el candidato, aprobadas
+con conexiones de red bloqueadas. Comparación simulada con 5.000 fichas
+vigentes y tres perfiles: 26 consultas a faro_candidatos en el despacho
+anterior frente a 0 con cola vacía, 1 con 10 fichas compartidas, 3 con
+30 fichas distintas; idénticos lotes seleccionados. No incluye consultas
+de la evaluación comercial, del resto de la cola ni la verificación
+final de SMTP. No representa minutos facturados ni medición en Render.
+Sin despliegue, migración de datos ni cambios en producción.
+
+## Candidato local: reutilizar transformaciones de matching (28-12-2026)
+
+Sobre el candidato de despacho por cola, el módulo matching_alertas.py
+reutiliza normalizaciones Unicode, conjuntos inmutables de palabras
+y comparaciones de prefijos UNSPSC mediante cachés LRU acotadas por
+proceso (2.048 normalizaciones, 2.048 conjuntos de palabras, 4.096 pares
+de códigos). Textos de más de 512 caracteres se calculan sin retenerse
+en las cachés. La función pública palabras() sigue devolviendo un
+conjunto mutable independiente. No se guardan decisiones de matching
+ni perfiles, ni se cambia una regla de exclusión, monto, cobertura,
+prioridad, categoría o producto. No requiere inventar un estado
+persistente ni modificar la base.
+
+Pruebas locales: 124 aprobadas con red bloqueada. Comparación directa
+con el original de 9.000 pares perfil/oportunidad, con exclusiones,
+montos y cambios de textos: mismas prioridades, decisiones y 426
+listas de productos coincidentes. Otra prueba de 25.000 pares con
+títulos únicos y descripciones largas: resultados idénticos; CPU
+4,732 s frente a 2,504 s. Las cifras sólo corresponden a los escenarios
+sintéticos del motor, no a latencia real de GitHub/Render.
+
+Repetición del benchmark del 27-12-2026 con el mismo script, fixture
+verificado de laboratorio (606d30c54d2d2322fc10a1e131e2c5c73786094f),
+y ambos motores ejecutados nuevamente en procesos independientes:
+5.000 oportunidades por escenario, sin red ni escrituras. Una ejecución
+por variante. Todos los contadores funcionales coinciden.
+
+| Perfiles | Caché de detalle | CPU anterior (s) | CPU nuevo (s) | RSS pico anterior (MiB) | RSS pico nuevo (MiB) | Coincidencias idénticas |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 variados | 12% | 0,583 | 0,097 | 28,29 | 29,64 | 243 |
+| 100 variados | 12% | 18,330 | 3,296 | 55,58 | 56,95 | 4.022 |
+| 100 similares | 12% | 16,685 | 2,667 | 55,63 | 56,05 | 9.366 |
+| 100 variados | 100% | 56,031 | 11,276 | 57,42 | 58,70 | 33.212 |
+
+RSS es el máximo del proceso, no del contenedor. Los datos repetidos
+del fixture favorecen la reutilización de texto; el escenario con títulos
+únicos muestra un ahorro menor. Ningún porcentaje se extrapola a la
+facturación ni a las consultas reales. No se desplegó ni modificó main.

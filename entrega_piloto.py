@@ -95,7 +95,7 @@ def clave_ficha(f):
     return (f["id"],str(f["convocatoria"]),f.get("reapertura_id",0))
 
 
-def listas_para_entrega(db,perfil,compartidas,ahora):
+def pendientes_para_entrega(db,perfil):
     # Consultar la cola independientemente de las coincidencias de esta ejecución.
     pendientes = []
     while True:
@@ -106,6 +106,27 @@ def listas_para_entrega(db,perfil,compartidas,ahora):
         pendientes.extend(pagina)
         if len(pagina)<200:
             break
+    return pendientes
+
+
+def fichas_pendientes(db,pendientes,cache):
+    """Leer solamente fichas vigentes de la cola; compartir lecturas durante el ciclo."""
+    ids = sorted({a["oportunidad_id"] for a in pendientes})
+    faltantes = [oid for oid in ids if oid not in cache]
+    for i in range(0,len(faltantes),100):
+        lote = faltantes[i:i+100]
+        filas = db.request("faro_candidatos",params={"select":"*",
+            "id":"in.("+",".join(map(str,lote))+")",
+            "productos_solicitados":"not.is.null"})
+        # La vista devuelve como máximo una ficha vigente por oportunidad.
+        vigentes = {f["id"]:f for f in filas if f.get("productos_solicitados")}
+        cache.update({oid:vigentes.get(oid) for oid in lote})
+    return [cache[oid] for oid in ids if cache[oid] is not None]
+
+
+def listas_para_entrega(db,perfil,compartidas,ahora,*,pendientes=None):
+    if pendientes is None:
+        pendientes = pendientes_para_entrega(db,perfil)
     siguiente = proxima_entrega(perfil,ahora)
     fichas = {clave_ficha(f):f for f in compartidas}
     elegidas = []
@@ -274,12 +295,23 @@ def ciclo(db, pilotos, modo):
 
 def despachar(db,pilotos,perfiles,programado):
     errores = 0
-    with etapa("cache_entrega"):
-        compartidas = [f for f in candidatos(db,perfiles=perfiles,solo_cache=True) if f.get("productos_solicitados")]
+    cache = {}
+    compartidas = None
+    if not programado:
+        # Los modos manuales también pueden descubrir y encolar desde la caché.
+        with etapa("cache_entrega"):
+            compartidas = [f for f in candidatos(db,perfiles=perfiles,solo_cache=True) if f.get("productos_solicitados")]
     for numero,(perfil,contacto,correo) in enumerate(pilotos,1):
         destino = destinatario(correo)
         try:
-            elegidas = listas_para_entrega(db,perfil,compartidas,datetime.now(timezone.utc)) if programado else compartidas
+            if programado:
+                pendientes = pendientes_para_entrega(db,perfil)
+                with etapa("cache_entrega"):
+                    fichas = fichas_pendientes(db,pendientes,cache)
+                elegidas = listas_para_entrega(db,perfil,fichas,datetime.now(timezone.utc),
+                                             pendientes=pendientes)
+            else:
+                elegidas = compartidas
             if not any(evaluar(perfil,f,f) for f in elegidas):
                 print("Perfil",numero,"sin entregas disponibles")
                 continue
