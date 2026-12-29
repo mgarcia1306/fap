@@ -40,7 +40,7 @@ def ubicacion(fila):
     return " ".join(avisos)
 
 
-def preparar_correo(cliente, filas, plantilla=None):
+def preparar_correo(cliente, filas, plantilla=None, *, numero_informe=None):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment
     from openpyxl.worksheet.table import Table, TableStyleInfo
@@ -102,14 +102,18 @@ def preparar_correo(cliente, filas, plantilla=None):
     libro.save(salida)
     mensaje = EmailMessage()
     mensaje["Subject"] = "FARO | Oportunidades de Compra Ágil"
-    mensaje.set_content(f"{cliente}, adjuntamos {len(filas)} oportunidades.")
+    if numero_informe is not None and (type(numero_informe) is not int or numero_informe < 1):
+        raise ValueError("Número de informe inválido")
+    folio = f"Informe N.º {numero_informe:06d}" if numero_informe is not None else ""
+    mensaje.set_content(f"{folio}\n{cliente}, adjuntamos {len(filas)} oportunidades." if folio else f"{cliente}, adjuntamos {len(filas)} oportunidades.")
     plantilla = plantilla or Path(__file__).parent/"templates"/"correo_oportunidades.html"
     if plantilla:
         valores = dict(cliente=cliente,cantidad=len(filas),busqueda="Compra Ágil",nombre_producto="Productos de tu perfil",
                        region=", ".join(sorted({str(f["region_codigo"]) for f in filas})))
         html = Path(plantilla).read_text(encoding="utf-8")
         html = re.sub(r"\{\{(\w+)\}\}",lambda m:escape(str(valores[m[1]])),html)
-        detalle = [f'<p style="margin:14px 0 10px;color:#596471;font-size:12px;">Informe del {datetime.now(zona):%d-%m-%Y}</p>']
+        encabezado = f'<strong style="color:#1d4c8c;">{folio}</strong> · {datetime.now(zona):%d-%m-%Y · %H:%M} (Chile)' if folio else f"Informe del {datetime.now(zona):%d-%m-%Y}"
+        detalle = [f'<p style="margin:14px 0 10px;color:#596471;font-size:12px;">{encabezado}</p>']
         for region, items in sorted(tarjetas.items()):
             detalle.append(f'<h3 style="color:#000f31;font-size:16px;line-height:1.3;margin:14px 0 8px;break-after:avoid;page-break-after:avoid;">Región {mostrar(region)} · {len(items)} oportunidades</h3>')
             detalle.extend(items)

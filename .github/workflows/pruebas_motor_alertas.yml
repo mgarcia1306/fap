@@ -9,6 +9,10 @@ on:
       - test_paginacion.py
       - motor_alertas.py
       - entrega_piloto.py
+      - informes_faro.py
+      - test_informes_faro.py
+      - supabase/sql/faro_informes_propuesto.sql
+      - supabase/sql/test_faro_informes*
       - matching_alertas.py
       - perfiles_alertas.py
       - rubros_faro_v4.json
@@ -36,3 +40,34 @@ jobs:
         run: |
           python -m pip install openpyxl==3.1.5
           python -m unittest discover -b -v
+  informes-sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: faro_test
+          POSTGRES_DB: faro_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: faro_test
+      PGDATABASE: faro_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: SQL de informes en base temporal sin credenciales FARO
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/sql/test_faro_informes.sql
+          python supabase/sql/test_faro_informes_concurrente.py

@@ -243,3 +243,27 @@ RSS es el máximo del proceso, no del contenedor. Los datos repetidos
 del fixture favorecen la reutilización de texto; el escenario con títulos
 únicos muestra un ahorro menor. Ningún porcentaje se extrapola a la
 facturación ni a las consultas reales. No se desplegó ni modificó main.
+
+## Numeración comercial (candidato, desactivado)
+- `supabase/sql/faro_informes_propuesto.sql` se destina a FARO, no a radar_faro.
+  Registro por cliente, folio creciente, identificador SMTP único y huella de las claves
+  de oportunidad/llamado/reapertura; los intentos se registran por separado.
+  El contador de aceptados es el número de informes con estado aceptado, no el máximo
+  folio. No reutilizar folios fallidos. El número se imprime en HTML y texto plano.
+- `FARO_INFORMES=1` habilita la integración, solo después de la migración, comprobación
+  de permisos de service_role, y del cierre de la medición de rendimiento.
+  Los workflows activos NO lo habilitan aún.
+- No existe transacción distribuida entre FARO y radar_faro. Desde que se intenta reservar
+  el folio, nunca devolver automáticamente a pendiente las alertas del lote; si se
+  pierde la respuesta o cae el proceso, quedan preparadas/inciertas para revisión.
+  Antes de SMTP se comprueba la vigencia, se registra un intento incierto y se
+  exige la transición de todas las alertas. Tras SMTP, primero se finaliza el registro
+  comercial y luego se actualiza radar. Un resultado incierto jamás se reenvía
+  automáticamente.
+- Conciliación: consultar ambos sistemas por el mismo `mensaje_id` y contrastar
+  evidencia de SMTP/INBOX. No contar un reintento como otro informe. Los fallos
+  definitivos admiten el mismo folio con un nuevo intento explícito en SQL; NO se
+  añade un reenvío automático ni se autoriza reconstruir lotes parcialmente.
+  Antes de activar, validar el procedimiento de conciliación/reenvío controlado
+  y decidir si se importan los informes ficticios anteriores; no se inicializa
+  a partir de un conteo potencialmente incompleto de radar.

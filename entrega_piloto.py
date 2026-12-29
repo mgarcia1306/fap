@@ -7,6 +7,8 @@ import smtplib
 import ssl
 from datetime import datetime, timezone
 from email.utils import make_msgid
+from uuid import uuid4
+import informes_faro
 
 from matching_alertas import evaluar, productos_coincidentes
 from monitor_supabase import Store, fecha_chile
@@ -211,9 +213,11 @@ def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None, programa
             mensaje_id="eq."+lote, estado_entrega="eq."+anterior),
             data=dict(estado_entrega=estado,resultado_at=datetime.now(timezone.utc).isoformat()),
             prefer="return=representation")
+    numerar = os.getenv("FARO_INFORMES") == "1"
     try:
-        mensaje = preparar_correo(contacto,filas)
-        mensaje["From"], mensaje["To"], mensaje["Message-ID"] = ORIGEN, destino, lote
+        if not numerar:
+            mensaje = preparar_correo(contacto,filas)
+            mensaje["From"], mensaje["To"], mensaje["Message-ID"] = ORIGEN, destino, lote
         vigente = perfil_piloto(perfil["id"],destino)
         if (vigente != (perfil,contacto) or not vigentes_en_radar(db,filas)
                 or any(fecha_chile(f["fecha_cierre"]) <= datetime.now(timezone.utc) for f in filas)):
@@ -221,14 +225,32 @@ def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None, programa
     except Exception:
         actualizar("preparada","pendiente")
         raise
+    # Después de intentar reservar el folio no devolver filas a pendiente: una
+    # respuesta perdida puede ocultar una reserva confirmada en el otro proyecto.
+    # La conciliación usa el mismo Message-ID; nunca generar un informe nuevo.
+    if numerar:
+        numero = informes_faro.reservar(perfil,lote,filas)
+        mensaje = preparar_correo(contacto,filas,numero_informe=numero)
+        mensaje["From"], mensaje["To"], mensaje["Message-ID"] = ORIGEN, destino, lote
+        if (perfil_piloto(perfil["id"],destino) != (perfil,contacto)
+                or not vigentes_en_radar(db,filas)
+                or any(fecha_chile(f["fecha_cierre"]) <= datetime.now(timezone.utc) for f in filas)):
+            raise RuntimeError("Cambió la vigencia del informe reservado")
+        intento = str(uuid4())
+        if not informes_faro.iniciar(lote,intento):
+            raise RuntimeError("Intento de informe no autorizado")
     # La reserva incierta persiste aun si el proceso muere durante DATA.
     if len(actualizar("preparada","incierta")) != len(filas):
         raise RuntimeError("Reserva incompleta")
     try:
         smtp.send_message(mensaje, from_addr=ORIGEN, to_addrs=[destino])
     except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPDataError):
+        if numerar:
+            informes_faro.finalizar(lote,intento,"fallido")
         actualizar("incierta","fallida")
         raise
+    if numerar:
+        informes_faro.finalizar(lote,intento,"aceptado")
     if len(actualizar("incierta","aceptada")) != len(filas):
         raise RuntimeError("Conciliar aceptación SMTP")
     metricas["alertas_aceptadas"] += len(filas)
