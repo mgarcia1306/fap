@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import secrets
 from http.client import HTTPSConnection
 from urllib.parse import urlencode
 from perfiles_alertas import HOST_CLIENTES
@@ -30,7 +31,7 @@ def _request(path,metodo,datos=None):
         conn.close()
 
 def rpc(nombre,datos):
-    if nombre not in ("faro_informe_reservar","faro_informe_iniciar","faro_informe_finalizar"):
+    if nombre not in ("faro_informe_reservar","faro_informe_iniciar","faro_informe_finalizar","faro_informe_token_reservar"):
         raise ValueError("RPC no autorizada")
     return _request("rpc/"+nombre,"POST",datos)
 
@@ -56,3 +57,12 @@ def iniciar(mensaje,intento):
 def finalizar(mensaje,intento,estado):
     if rpc("faro_informe_finalizar",dict(p_mensaje=mensaje,p_intento=intento,p_estado=estado)) is not True:
         raise RuntimeError("Resultado de informe no confirmado")
+
+
+def reservar_token_valoracion(mensaje):
+    """Solo devolver el token si su hash quedó reservado para este informe."""
+    token = secrets.token_urlsafe(32)
+    resumen = hashlib.sha256(token.encode("ascii")).hexdigest()
+    if rpc("faro_informe_token_reservar",dict(p_mensaje=mensaje,p_hash=resumen)) is not True:
+        raise RuntimeError("Reserva de valoración no confirmada")
+    return token

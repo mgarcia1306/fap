@@ -32,11 +32,17 @@ def detalle_minimo(response, codigo):
     id_oc = int(oc) if re.fullmatch(r"[1-9][0-9]{0,18}", oc) else None
     if id_oc is not None and id_oc >= 2**63:
         id_oc = None
+    flags = p.get("flags")
+    flags = flags if isinstance(flags,dict) else {}
+    requisitos = {clave:flags[clave] for clave in (
+        "considera_requisitos_impacto_social_economico",
+        "considera_requisitos_medioambientales",
+    ) if type(flags.get(clave)) is bool}
     return dict(descripcion=p.get("descripcion"), productos_solicitados=[
         {k:v for k,v in x.items() if k in ("codigo_producto","nombre_producto","nombre","descripcion","cantidad","unidad","unidad_medida","especificaciones")} for x in productos],
         direccion_entrega=entrega.get("direccion_entrega"), plazo_entrega_dias=entrega.get("plazo_entrega_dias"),
         id_orden_compra=id_oc, documentos=[
-        {k:v for k,v in x.items() if k in ("id","nombre")} for x in (p.get("documentos") or [])])
+        {k:v for k,v in x.items() if k in ("id","nombre")} for x in (p.get("documentos") or [])], **requisitos)
 
 def vigente(payload, fila):
     # La ficha puede haber cambiado durante una pausa del monitor.
