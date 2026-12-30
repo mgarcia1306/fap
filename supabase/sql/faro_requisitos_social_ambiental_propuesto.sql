@@ -5,7 +5,7 @@ ALTER TABLE public.oportunidades_detalle
  ADD COLUMN considera_requisitos_impacto_social_economico boolean,
  ADD COLUMN considera_requisitos_medioambientales boolean;
 -- NULL significa desconocido: no generar avisos ni volver a consultar por estos campos.
-CREATE OR REPLACE VIEW public.faro_candidatos AS
+CREATE OR REPLACE VIEW public.faro_candidatos WITH (security_invoker = true) AS
  WITH RECURSIVE estados(valor) AS (
          SELECT min(s.estado_codigo) AS min
            FROM oportunidades s
