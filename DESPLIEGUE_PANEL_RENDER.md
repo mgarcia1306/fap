@@ -179,3 +179,7 @@ Documentación oficial consultada:
 - https://supabase.com/docs/guides/database/connecting-to-postgres
 - https://supabase.com/docs/guides/database/psql
 - https://render.com/docs/configure-environment-variables
+
+### Candidato: semáforo por informe
+
+Mantener sin configurar `FARO_PANEL_VALORACIONES_INFORMES` (o en `0`) hasta aplicar y comprobar, en FARO, la migración de valoración por informe y la propuesta `faro_panel_valoraciones_informes_propuesto.sql` del PR #1 de faro-web. Tras autorización de despliegue, configurar exclusivamente `1` para habilitar la consulta agregada. Usa el rol PostgreSQL existente de clientes, solo `valor` y `respondida_at` con RLS. No consulta ni expone mensajes, clientes, token_hash o comentarios. No conceder acceso de escritura ni usar service_role. La valoración por oportunidad es independiente y queda sin cambios. La ventana de 30 días se basa en la primera respuesta; el conteo utiliza el último valor guardado. Cero respuestas válidas y fuente no disponible son estados diferentes. Si el módulo falla, el resto del resumen sigue operativo. Antes de activar, verificar el PR y los permisos con los tests aislados.

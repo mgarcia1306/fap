@@ -55,7 +55,21 @@ def dt(value):
     parsed=datetime.fromisoformat(value.replace("Z","+00:00"))
     return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
 
-def summarize(clients,alerts,feedback,now,*,demo=False,limits=None,feedback_available=True):
+def resumen_valoraciones_informes(filas=None):
+    """Contar informes valorados, no oportunidades ni visitas del enlace."""
+    if filas is None:
+        return {"disponible":False,"total":None,"por_valor":{}}
+    counts={"1":0,"2":0,"3":0}
+    seen=set()
+    for f in filas:
+        valor,cantidad=f.get("valor"),f.get("cantidad")
+        if type(valor) is not int or valor not in (1,2,3) or valor in seen or type(cantidad) is not int or cantidad<0:
+            raise ValueError("Resumen de valoraciones inválido")
+        seen.add(valor)
+        counts[str(valor)]=cantidad
+    return {"disponible":True,"total":sum(counts.values()),"por_valor":counts}
+
+def summarize(clients,alerts,feedback,now,*,demo=False,limits=None,feedback_available=True,valoraciones_informes=None):
     # Cuenta oportunidades/alertas, no mensajes, y sólo las filas conservadas.
     byclient=defaultdict(list); byfeedback=defaultdict(list)
     for a in alerts:byclient[a["cliente_id"]].append(a)
@@ -91,7 +105,8 @@ def summarize(clients,alerts,feedback,now,*,demo=False,limits=None,feedback_avai
         aceptadas=sum(a["estado_entrega"]=="aceptada" for a in alerts),cola=sum(a["estado_entrega"]=="pendiente" for a in alerts)),
         entregas=dict(Counter(a["estado_entrega"] for a in alerts)),
         valoraciones=dict(disponible=feedback_available,total=len(votes),utiles=sum(f["valor"]=="util" for f in votes),
-        motivos=dict(reasons),recientes=recent),limites=limits or {},ventana_dias=30)
+        motivos=dict(reasons),recientes=recent),valoraciones_informes=resumen_valoraciones_informes(valoraciones_informes),
+        limites=limits or {},ventana_dias=30)
 
 def load_real(reader=read_table, now=None):
     now=now or datetime.now(timezone.utc)
@@ -137,7 +152,7 @@ def demo_data(now=None):
                 valor="no_corresponde",motivo="ubicacion",respondida_at=iso(-1)),
            dict(cliente_id="DEMO-4",codigo="DEMO-03",titulo="Suministros de impresión",codigos_coincidentes=[],
                 valor="util",motivo=None,respondida_at=iso(-2))]
-    return summarize(clients,alerts,votes,now,demo=True)
+    return summarize(clients,alerts,votes,now,demo=True,valoraciones_informes=[dict(valor=1,cantidad=1),dict(valor=2,cantidad=2),dict(valor=3,cantidad=5)])
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass # No rutas, credenciales ni datos de clientes en logs.

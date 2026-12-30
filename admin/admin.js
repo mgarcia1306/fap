@@ -43,9 +43,9 @@ function openDetail(c){
  add("Valoraciones",data.valoraciones.disponible?fmt.format(c.valoraciones):"No habilitado");add("Útiles",data.valoraciones.disponible?fmt.format(c.utiles):"—");
  $("detail-body").replaceChildren(dl);$("detail").showModal();
 }
-function metric(container,title,n,total){
+function metric(container,title,n,total,extraClass=""){
  const row=make("div",null,"metric");row.append(make("span",title),make("strong",fmt.format(n)));container.append(row);
- const bar=make("progress",null,"bar");bar.max=Math.max(1,total);bar.value=n;bar.setAttribute("aria-label",title);container.append(bar);
+ const bar=make("progress",null,"bar"+(extraClass?" "+extraClass:""));bar.max=Math.max(1,total);bar.value=n;bar.setAttribute("aria-label",title);container.append(bar);
 }
 function render(){
  $("mode").textContent=data.demo?"Demostración":"Privado · Solo lectura";$("logout").hidden=data.demo||data.logout_local===false;
@@ -65,6 +65,21 @@ function render(){
  }
  for(const v of f.recientes){const row=make("div",null,"vote"),body=make("div");body.append(make("strong",v.titulo||"Oportunidad"),make("p",v.codigo+" · "+date(v.respondida_at),"small"),make("p",v.empresa||"Cliente no disponible","vote-info"));if(v.codigos_coincidentes?.length)body.append(make("p","UNSPSC: "+array(v.codigos_coincidentes),"vote-info"));if(v.motivo)body.append(make("p",reasons[v.motivo]||v.motivo,"small"));row.append(body,badge(v.valor));recent.append(row)}
  if(!f.recientes.length)recent.append(make("p","Sin registros disponibles.","sub"));
+ const informe=$("informe-feedback"), resumenInforme=$("informe-feedback-summary");
+ informe.replaceChildren();
+ const ratings=data.valoraciones_informes;
+ if(!ratings?.disponible){
+  resumenInforme.textContent="Estadísticas por informe no disponibles; módulo deshabilitado o fuente sin acceso.";
+ }else if(!ratings.total){
+  resumenInforme.textContent="Aún no hay informes valorados en esta ventana.";
+ }else{
+  resumenInforme.textContent=fmt.format(ratings.total)+" informes valorados";
+  const percent=new Intl.NumberFormat("es-CL",{style:"percent",maximumFractionDigits:1});
+  for(const [v,name] of [[1,"Insatisfecho"],[2,"Medianamente satisfecho"],[3,"Satisfecho"]]){
+   const n=ratings.por_valor[String(v)]||0;
+   metric(informe,name+" · "+percent.format(n/ratings.total),n,ratings.total,"rating-"+v);
+  }
+ }
  $("content").hidden=false;
 }
 async function refresh(){
