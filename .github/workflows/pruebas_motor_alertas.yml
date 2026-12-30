@@ -11,6 +11,9 @@ on:
       - entrega_piloto.py
       - informes_faro.py
       - test_informes_faro.py
+      - conciliacion_informes.py
+      - test_conciliacion_informes.py
+      - .github/workflows/motor_comercial.yml
       - supabase/sql/faro_informes_propuesto.sql
       - supabase/sql/test_faro_informes*
       - matching_alertas.py

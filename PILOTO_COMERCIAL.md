@@ -244,7 +244,7 @@ del fixture favorecen la reutilización de texto; el escenario con títulos
 únicos muestra un ahorro menor. Ningún porcentaje se extrapola a la
 facturación ni a las consultas reales. No se desplegó ni modificó main.
 
-## Numeración comercial (candidato, desactivado)
+## Numeración comercial (despliegue controlado)
 - `supabase/sql/faro_informes_propuesto.sql` se destina a FARO, no a radar_faro.
   Registro por cliente, folio creciente, identificador SMTP único y huella de las claves
   de oportunidad/llamado/reapertura; los intentos se registran por separado.
@@ -252,7 +252,7 @@ facturación ni a las consultas reales. No se desplegó ni modificó main.
   folio. No reutilizar folios fallidos. El número se imprime en HTML y texto plano.
 - `FARO_INFORMES=1` habilita la integración, solo después de la migración, comprobación
   de permisos de service_role, y del cierre de la medición de rendimiento.
-  Los workflows activos NO lo habilitan aún.
+  El workflow de entrega lo habilita al integrar este cambio, exclusivamente después de aplicar y verificar el SQL. Para revertir, desactivar FARO_INFORMES en ese paso; conservar ambas tablas y conciliar reservas previas.
 - No existe transacción distribuida entre FARO y radar_faro. Desde que se intenta reservar
   el folio, nunca devolver automáticamente a pendiente las alertas del lote; si se
   pierde la respuesta o cae el proceso, quedan preparadas/inciertas para revisión.
@@ -264,6 +264,14 @@ facturación ni a las consultas reales. No se desplegó ni modificó main.
   evidencia de SMTP/INBOX. No contar un reintento como otro informe. Los fallos
   definitivos admiten el mismo folio con un nuevo intento explícito en SQL; NO se
   añade un reenvío automático ni se autoriza reconstruir lotes parcialmente.
-  Antes de activar, validar el procedimiento de conciliación/reenvío controlado
-  y decidir si se importan los informes ficticios anteriores; no se inicializa
-  a partir de un conteo potencialmente incompleto de radar.
+  El correlativo comienza en 000001 para cada cliente al entrar en vigor; los correos
+  históricos sin folio no se renumeran ni se importan desde un historial potencialmente
+  incompleto. No se habilita el reenvío automático.
+- La utilidad `conciliacion_informes.py --mensaje '<Message-ID>'` es de lectura por
+  defecto; `--aplicar` permite propagar aceptado/fallido desde el registro comercial
+  al radar solo si cantidad, huella, cliente, plan y Message-ID coinciden exactamente
+  y toda alerta está incierta o en el estado terminal correspondiente. Usar en una
+  ventana sin envío/reintento activo del mismo informe. Si no hay registro, el lote
+  está incompleto, se perdió la confirmación, o está reservado/incierto, no modifica
+  nada ni autoriza un reenvío. La investigación debe consultar evidencia SMTP/INBOX;
+  no relajar reservas ni asignar un número nuevo automáticamente.

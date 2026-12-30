@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from http.client import HTTPSConnection
+from urllib.parse import urlencode
 from perfiles_alertas import HOST_CLIENTES
 
 def clave_lote(filas):
@@ -11,9 +12,7 @@ def clave_lote(filas):
         raise ValueError("Lote vacío o duplicado")
     return hashlib.sha256(json.dumps(claves,separators=(",",":")).encode()).hexdigest()
 
-def rpc(nombre,datos):
-    if nombre not in ("faro_informe_reservar","faro_informe_iniciar","faro_informe_finalizar"):
-        raise ValueError("RPC no autorizada")
+def _request(path,metodo,datos=None):
     clave=os.environ.get("FARO_CLIENTES_SECRET_KEY")
     if not clave or clave==os.getenv("SUPABASE_SECRET_KEY"):
         raise RuntimeError("Credencial FARO independiente requerida")
@@ -22,13 +21,26 @@ def rpc(nombre,datos):
         headers["Authorization"]="Bearer "+clave
     conn=HTTPSConnection(HOST_CLIENTES,timeout=30)
     try:
-        conn.request("POST","/rest/v1/rpc/"+nombre,body=json.dumps(datos),headers=headers)
+        conn.request(metodo,"/rest/v1/"+path,body=json.dumps(datos) if datos is not None else None,headers=headers)
         r=conn.getresponse()
         if r.status!=200:
             raise RuntimeError(f"Registro de informe HTTP {r.status}")
         return json.load(r)
     finally:
         conn.close()
+
+def rpc(nombre,datos):
+    if nombre not in ("faro_informe_reservar","faro_informe_iniciar","faro_informe_finalizar"):
+        raise ValueError("RPC no autorizada")
+    return _request("rpc/"+nombre,"POST",datos)
+
+def consultar(mensaje):
+    filas=_request("faro_informes?"+urlencode(dict(
+        select="mensaje_id,rut_cliente,numero,lote_sha256,cantidad,plan,estado,aceptado_at",
+        mensaje_id="eq."+mensaje,limit=2)),"GET")
+    if not isinstance(filas,list) or len(filas)>1:
+        raise RuntimeError("Identidad de informe ambigua")
+    return filas[0] if filas else None
 
 def reservar(perfil,mensaje,filas):
     r=rpc("faro_informe_reservar",dict(p_cliente=perfil["id"],p_mensaje=mensaje,
