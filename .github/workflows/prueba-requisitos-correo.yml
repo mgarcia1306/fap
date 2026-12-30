@@ -1,0 +1,38 @@
+name: FARO - Validación requisitos de ficha (aislada)
+on:
+  push:
+    branches:
+      - feature/correo-informes-valoracion
+    paths:
+      - 'supabase/sql/faro_requisitos_social_ambiental_propuesto.sql'
+      - 'supabase/sql/test_faro_requisitos_social_ambiental.sql'
+      - '.github/workflows/prueba-requisitos-correo.yml'
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: faro_test
+          POSTGRES_DB: faro_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: faro_test
+      PGDATABASE: faro_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probar migración solo en el contenedor del job
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/sql/test_faro_requisitos_social_ambiental.sql
