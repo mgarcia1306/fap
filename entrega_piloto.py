@@ -232,7 +232,15 @@ def entregar(db, perfil, contacto, smtp, correo=None, compartidas=None, programa
     # La conciliación usa el mismo Message-ID; nunca generar un informe nuevo.
     if numerar:
         numero = informes_faro.reservar(perfil,lote,filas)
-        mensaje = preparar_correo(contacto,filas,numero_informe=numero)
+        token = None
+        if os.getenv("FARO_VALORACION_INFORMES") == "1":
+            try:
+                token = informes_faro.reservar_token_valoracion(lote)
+            except Exception:
+                # La valoración es opcional: una reserva no confirmada no
+                # debe bloquear la entrega ni publicar un enlace inválido.
+                print("Valoración omitida: reserva de token no confirmada",flush=True)
+        mensaje = preparar_correo(contacto,filas,numero_informe=numero,token_valoracion=token)
         mensaje["From"], mensaje["To"], mensaje["Message-ID"] = ORIGEN, destino, lote
         if (perfil_piloto(perfil["id"],destino) != (perfil,contacto)
                 or not vigentes_en_radar(db,filas)
