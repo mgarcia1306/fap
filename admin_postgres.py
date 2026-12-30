@@ -25,6 +25,9 @@ CLIENT_SQL = f"SELECT {CLIENT_COLUMNS} FROM public.clientes ORDER BY rut_empresa
 ALERT_SQL = (f"SELECT {ALERT_COLUMNS} FROM public.faro_alertas "
              "WHERE creada_at >= %s "
              "ORDER BY creada_at DESC, cliente_id ASC, oportunidad_id ASC, convocatoria ASC, reapertura_id ASC LIMIT %s")
+# Solo las dos columnas autorizadas. Una fila por valor, sin identificadores.
+RATINGS_SQL = ("SELECT valor, count(valor) AS cantidad FROM public.faro_valoracion_informes "
+               "WHERE valor IS NOT NULL AND respondida_at >= %s AND respondida_at <= %s GROUP BY valor ORDER BY valor")
 CANDIDATE_SQL = f"SELECT {COLUMNAS} FROM faro_panel.leer_candidatos(%s,%s) ORDER BY id ASC"
 TAIL_SQL = "SELECT id FROM faro_panel.leer_candidatos(%s,%s) ORDER BY id ASC"
 
@@ -103,10 +106,11 @@ def _query(conn, sql, params, deadline):
 
 
 class RestrictedPanel:
-    def __init__(self, clientes, radar, *, connector=connect_postgres):
+    def __init__(self, clientes, radar, *, connector=connect_postgres, valoraciones=False):
         self.clientes = clientes
         self.radar = radar
         self.connector = connector
+        self.valoraciones = valoraciones
 
     @classmethod
     def from_settings(cls, settings, *, connector=connect_postgres):
@@ -114,7 +118,8 @@ class RestrictedPanel:
         radar = Database.from_settings(settings, "FARO_RADAR_DB", PROJECT_RADAR, ROLE_RADAR)
         if clientes.password == radar.password or settings.get("FARO_PROXY_SECRET") in (clientes.password, radar.password):
             raise SourceUnavailable("Las credenciales deben ser independientes")
-        return cls(clientes, radar, connector=connector)
+        return cls(clientes, radar, connector=connector,
+                   valoraciones=settings.get("FARO_PANEL_VALORACIONES_INFORMES") == "1")
 
     @contextmanager
     def _connection(self, db, table, deadline):
@@ -148,11 +153,24 @@ class RestrictedPanel:
             clients = _query(conn, CLIENT_SQL, (CLIENT_CAP + 1,), deadline)
         with self._connection(self.radar, "public.faro_alertas", deadline) as conn:
             alerts = _query(conn, ALERT_SQL, (now - timedelta(days=30), ALERT_CAP + 1), deadline)
-        # No intentar consultar una tabla de valoraciones que no se autorizó.
+        # La valoración por oportunidad continúa deshabilitada. El semáforo de
+        # informes es opcional y no compromete las otras lecturas si falta su
+        # migración o el permiso. La conexión separada comprueba el RLS de su tabla.
+        votos_informes = None
+        if self.valoraciones:
+            try:
+                from admin_faro import resumen_valoraciones_informes
+                with self._connection(self.clientes, "public.faro_valoracion_informes", deadline) as conn:
+                    filas = _query(conn, RATINGS_SQL, (now-timedelta(days=30),now), deadline)
+                    resumen_valoraciones_informes(filas)
+                    votos_informes = filas
+            except Exception:
+                # No sustituir un fallo de permisos/conexión por ceros ni datos demo.
+                votos_informes = None
         return summarize(clients[:CLIENT_CAP], alerts[:ALERT_CAP], [], now,
                          limits={"clientes": len(clients) > CLIENT_CAP,
                                  "alertas": len(alerts) > ALERT_CAP,
-                                 "valoraciones": False}, feedback_available=False)
+                                 "valoraciones": False}, feedback_available=False, valoraciones_informes=votos_informes)
 
     def snapshot(self):
         # Toda la paginación usa la misma transacción repeatable read; reutiliza
