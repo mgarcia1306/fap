@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from admin_faro import CLIENT_COLUMNS
 from admin_postgres import (Database, RestrictedPanel, SourceUnavailable, PROJECT_CLIENTES,
                             PROJECT_RADAR, ROLE_CLIENTES, ROLE_RADAR, CLIENT_SQL, ALERT_SQL,
-                            CANDIDATE_SQL, TAIL_SQL, json_value)
+                            CANDIDATE_SQL, TAIL_SQL, RATINGS_SQL, json_value)
 from laboratorio_faro import demo_rows
 
 NOW = datetime(2026, 12, 19, 0, tzinfo=timezone.utc)
@@ -148,3 +148,50 @@ class TestPostgres(TestCase):
         with patch("admin_postgres.monotonic", side_effect=[0,0,100]), self.assertRaises(SourceUnavailable):
             self.panel.summary(NOW)
         self.assertNotIn(CLIENT_SQL,[c.args[0] for c in conn.execute.call_args_list])
+
+
+    def test_summary_informe_rating_only_aggregate_restricted_connection(self):
+        self.panel.valoraciones=True
+        c, _=self.connection(ROLE_CLIENTES,{CLIENT_SQL:[]})
+        a, _=self.connection(ROLE_RADAR,{ALERT_SQL:[]})
+        v, _=self.connection(ROLE_CLIENTES,{RATINGS_SQL:[dict(valor=1,cantidad=2),dict(valor=3,cantidad=5)]})
+        self.connector.side_effect=[c,a,v]
+        summary=self.panel.summary(NOW)
+        self.assertEqual(summary["valoraciones_informes"],dict(disponible=True,total=7,por_valor={"1":2,"2":0,"3":5}))
+        self.assertFalse(summary["valoraciones"]["disponible"])
+        v.execute.assert_any_call(RATINGS_SQL,(NOW-timedelta(days=30),NOW))
+        self.assertNotIn("token",RATINGS_SQL)
+        self.assertNotIn("mensaje_id",RATINGS_SQL)
+        self.assertNotIn("comentario",RATINGS_SQL)
+
+    def test_summary_ratings_disabled_by_default(self):
+        c, _=self.connection(ROLE_CLIENTES,{CLIENT_SQL:[]})
+        a, _=self.connection(ROLE_RADAR,{ALERT_SQL:[]})
+        self.connector.side_effect=[c,a]
+        self.assertEqual(self.panel.summary(NOW)["valoraciones_informes"],dict(disponible=False,total=None,por_valor={}))
+        self.assertEqual(self.connector.call_count,2)
+
+    def test_summary_ratings_bad_permission_does_not_break_main_summary(self):
+        self.panel.valoraciones=True
+        c, _=self.connection(ROLE_CLIENTES,{CLIENT_SQL:[]})
+        a, _=self.connection(ROLE_RADAR,{ALERT_SQL:[]})
+        v, cursor=self.connection(ROLE_CLIENTES,{RATINGS_SQL:[]})
+        cursor.fetchone.return_value["rls"]=False
+        self.connector.side_effect=[c,a,v]
+        summary=self.panel.summary(NOW)
+        self.assertFalse(summary["valoraciones_informes"]["disponible"])
+        self.assertIsNone(summary["valoraciones_informes"]["total"])
+        self.assertNotIn(RATINGS_SQL,[x.args[0] for x in v.execute.call_args_list])
+
+    def test_summary_valid_empty_distinct_from_unavailable_and_bad_values(self):
+        from admin_faro import resumen_valoraciones_informes
+        self.assertEqual(resumen_valoraciones_informes([]),dict(disponible=True,total=0,por_valor={"1":0,"2":0,"3":0}))
+        self.assertEqual(resumen_valoraciones_informes(None)["total"],None)
+        for filas in ([{"valor":4,"cantidad":1}],[{"valor":1,"cantidad":-1}],[{"valor":1,"cantidad":1},{"valor":1,"cantidad":2}]):
+            with self.assertRaises(ValueError):
+                resumen_valoraciones_informes(filas)
+
+    def test_rating_feature_opt_in(self):
+        self.assertFalse(self.panel.valoraciones)
+        enabled=RestrictedPanel.from_settings(dict(self.settings,FARO_PANEL_VALORACIONES_INFORMES="1"),connector=self.connector)
+        self.assertTrue(enabled.valoraciones)
