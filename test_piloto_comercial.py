@@ -371,9 +371,44 @@ class PilotoCompartido(unittest.TestCase):
             original["nombre_empresa"]="Cambió"
             with self.assertRaises(ValueError):
                 perfil_piloto("uno",ORIGEN,PLANES)
+            original["nombre_empresa"]=EMPRESA
             original["correo"]="ajeno@example.test"
             with self.assertRaises(ValueError):
                 perfil_piloto("uno",ORIGEN,PLANES)
+
+    def test_perfil_original_admite_cambios_comerciales_validos(self):
+        import hashlib
+        from entrega_piloto import perfil_piloto, ORIGEN, EMPRESA
+        original=ficha(rut_empresa="uno",correo=ORIGEN,contacto="prueba",nombre_empresa=EMPRESA,
+                      plan="gratuito",fecha_fin="2099-01-01T12:00:00Z",cobertura=[5,6,13],
+                      rubros_macro=["3011"],productos_estrella=["cemento"],
+                      horarios_entrega=["02:30:00","08:00:00"])
+        with patch("entrega_piloto.RUT_ORIGINAL_SHA256",hashlib.sha256(b"uno").hexdigest()), \
+             patch("entrega_piloto.pagina_clientes",return_value=[original]):
+            perfil,_=perfil_piloto("uno",ORIGEN,PLANES)
+            self.assertEqual(perfil["regiones"],[5,6,13])
+            self.assertEqual(perfil["horarios"],(time(2,30),time(8)))
+            self.assertIn("cemento",perfil["terminos"])
+            self.assertIn("3011",perfil["codigos_rubro"])
+            original.update(cobertura_tipo="NACIONAL",cobertura=[])
+            self.assertEqual(perfil_piloto("uno",ORIGEN,PLANES)[0]["regiones"],[])
+            original.update(cobertura_tipo="REGIONAL",cobertura=[17])
+            self.assertIsNone(perfil_piloto("uno",ORIGEN,PLANES))
+            original.update(cobertura=[6],horarios_entrega=["02:30:01"])
+            with self.assertRaises(ValueError):
+                perfil_piloto("uno",ORIGEN,PLANES)
+
+    def test_perfil_original_no_admite_otro_buzon_autorizado(self):
+        import hashlib
+        from entrega_piloto import perfil_piloto, ORIGEN, EMPRESA, DESTINO_SHA256
+        otro="segundo@example.test"
+        original=ficha(rut_empresa="uno",correo=otro,contacto="prueba",nombre_empresa=EMPRESA,
+                      plan="gratuito",fecha_fin="2099-01-01T12:00:00Z",cobertura=[5,6,13])
+        with patch("entrega_piloto.RUT_ORIGINAL_SHA256",hashlib.sha256(b"uno").hexdigest()), \
+             patch("entrega_piloto.PERMITIDOS",(DESTINO_SHA256,hashlib.sha256(otro.encode()).hexdigest())), \
+             patch("entrega_piloto.pagina_clientes",return_value=[original]):
+            with self.assertRaises(ValueError):
+                perfil_piloto("uno",otro,PLANES)
 
 class EntregaAutomatica(unittest.TestCase):
     def test_ubicacion_de_entrega_y_organismo(self):

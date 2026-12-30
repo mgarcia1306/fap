@@ -53,9 +53,11 @@ def perfil_piloto(rut, correo=None, planes=None):
     perfil = perfil_comercial(filas[0], datetime.now(timezone.utc), planes)
     if not perfil:
         return None
+    # La identidad y el buzón se protegen; la cobertura comercial es editable
+    # desde FARO y ya se valida en perfil_comercial.
     if huella_destino(rut) == RUT_ORIGINAL_SHA256 and (destino != ORIGEN or
-            filas[0]["nombre_empresa"] != EMPRESA or set(perfil["regiones"]) != {5,13}):
-        raise ValueError("Cambió el perfil original")
+            filas[0]["nombre_empresa"] != EMPRESA):
+        raise ValueError("Cambió la identidad del perfil original")
     return aplicar_catalogo(perfil), filas[0]["contacto"]
 
 
