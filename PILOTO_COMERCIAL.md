@@ -125,7 +125,7 @@ La ejecución 49203972697 verificó la credencial en el runner con dos perfiles 
 
 ## Entrega a dos perfiles
 
-Las dos huellas SHA-256 autorizadas en entrega_piloto.py coinciden con las de faro-web. Se descartan alias y terceros. FARO_PILOT_EMAIL y SMTP_USER mantienen el buzón original de FARO. Las direcciones proceden de public.clientes del proyecto FARO y se validan por su huella antes de consultar el perfil completo por RUT. La protección del perfil ficticio original (empresa y cobertura) se vincula a su RUT. La activación, el consentimiento, la vigencia de cualquiera de los tres planes y la cobertura son individuales. La ausencia de una segunda alta no bloquea el primer perfil.
+Las dos huellas SHA-256 autorizadas en entrega_piloto.py coinciden con las de faro-web. Se descartan alias y terceros. FARO_PILOT_EMAIL y SMTP_USER mantienen el buzón original de FARO. Las direcciones proceden de public.clientes del proyecto FARO y se validan por su huella antes de consultar el perfil completo por RUT. La protección del perfil ficticio original (nombre de empresa y buzón original) se vincula a su RUT. La cobertura, los rubros, los productos y los horarios pueden cambiar desde FARO, sujetos a las validaciones comerciales y a la relectura previa a SMTP. La activación, el consentimiento, la vigencia de cualquiera de los tres planes y la cobertura son individuales. La ausencia de una segunda alta no bloquea el primer perfil.
 
 En Actions elegir **FARO - Piloto comercial**, marcar entrega_piloto y seleccionar el modo.
 
