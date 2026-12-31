@@ -83,6 +83,7 @@ jobs:
           FARO_SOLO_COLA: ${{ (github.event_name == 'schedule' || inputs.solo_cola) && '1' || '0' }}
           FARO_PROGRAMADO: ${{ inputs.programado && '1' || '0' }}
           FARO_INFORMES: "1"
+          FARO_VALORACION_INFORMES: "1"
           SOLO_EVALUAR: ${{ inputs.modo_piloto == 'evaluar' && '1' || '0' }}
           SOLO_ENTREGAR: ${{ inputs.modo_piloto == 'entregar' && '1' || '0' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
