@@ -106,7 +106,27 @@ def summarize(clients,alerts,feedback,now,*,demo=False,limits=None,feedback_avai
         entregas=dict(Counter(a["estado_entrega"] for a in alerts)),
         valoraciones=dict(disponible=feedback_available,total=len(votes),utiles=sum(f["valor"]=="util" for f in votes),
         motivos=dict(reasons),recientes=recent),valoraciones_informes=resumen_valoraciones_informes(valoraciones_informes),
-        limites=limits or {},ventana_dias=30)
+        limites=limits or {},ventana_dias=30,historial_informes_disponible=False)
+
+def attach_report_history(summary, clients, counts, history):
+    """Asociar por RUT interno; exponer sólo proyección permitida y folio por cliente."""
+    grouped = defaultdict(list)
+    for row in history:
+        # Lista explícita: un cambio accidental de SQL no revela IDs o tokens.
+        report = {k: row.get(k) for k in ("numero", "cantidad", "plan", "estado",
+                  "creado_at", "aceptado_at", "valor", "comentario", "respondida_at", "actualizada_at")}
+        grouped[row["rut_cliente"]].append(report)
+    stats = {row["rut_cliente"]: row for row in counts}
+    for client, item in zip(clients, summary["clientes"]):
+        rut = client["rut_empresa"]
+        c = stats.get(rut, {})
+        reports = grouped[rut]
+        total = c.get("total", 0)
+        item["informes"] = dict(total=total, aceptados=c.get("aceptados", 0),
+            por_valor={"1": c.get("insatisfechos", 0), "2": c.get("medios", 0), "3": c.get("satisfechos", 0)},
+            recientes=reports, parcial=len(reports)<total)
+    summary["historial_informes_disponible"] = True
+
 
 def load_real(reader=read_table, now=None):
     now=now or datetime.now(timezone.utc)
@@ -152,7 +172,15 @@ def demo_data(now=None):
                 valor="no_corresponde",motivo="ubicacion",respondida_at=iso(-1)),
            dict(cliente_id="DEMO-4",codigo="DEMO-03",titulo="Suministros de impresión",codigos_coincidentes=[],
                 valor="util",motivo=None,respondida_at=iso(-2))]
-    return summarize(clients,alerts,votes,now,demo=True,valoraciones_informes=[dict(valor=1,cantidad=1),dict(valor=2,cantidad=2),dict(valor=3,cantidad=5)])
+    result = summarize(clients,alerts,votes,now,demo=True,valoraciones_informes=[dict(valor=3,cantidad=1)])
+    attach_report_history(result, clients,
+        [dict(rut_cliente="DEMO-1",total=2,aceptados=2,insatisfechos=0,medios=0,satisfechos=1)],
+        [dict(rut_cliente="DEMO-1",numero="2",cantidad=4,plan="gratuito",estado="aceptado",
+              creado_at=iso(0),aceptado_at=iso(0),valor=3,comentario="Ejemplo ficticio: oportunidades relevantes.",
+              respondida_at=iso(0),actualizada_at=iso(0)),
+         dict(rut_cliente="DEMO-1",numero="1",cantidad=2,plan="gratuito",estado="aceptado",
+              creado_at=iso(-1),aceptado_at=iso(-1),valor=None)])
+    return result
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass # No rutas, credenciales ni datos de clientes en logs.

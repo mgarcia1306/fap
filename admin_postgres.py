@@ -19,6 +19,8 @@ PASSWORD = re.compile(r"[A-Za-z0-9_-]{43,128}")
 CLIENT_CAP = 1000
 ALERT_CAP = 10000
 READ_BUDGET = 40
+REPORT_PER_CLIENT = 20
+REPORT_CAP = 1000
 
 # Las proyecciones provienen de constantes del código, nunca de una petición.
 CLIENT_SQL = f"SELECT {CLIENT_COLUMNS} FROM public.clientes ORDER BY rut_empresa ASC LIMIT %s"
@@ -28,6 +30,33 @@ ALERT_SQL = (f"SELECT {ALERT_COLUMNS} FROM public.faro_alertas "
 # Solo las dos columnas autorizadas. Una fila por valor, sin identificadores.
 RATINGS_SQL = ("SELECT valor, count(valor) AS cantidad FROM public.faro_valoracion_informes "
                "WHERE valor IS NOT NULL AND respondida_at >= %s AND respondida_at <= %s GROUP BY valor ORDER BY valor")
+# Historial de informes: sólo columnas necesarias; identificador interno para
+# el JOIN, nunca se proyecta al navegador. No se consultan hashes ni tokens.
+REPORT_COUNTS_SQL = """
+ SELECT i.rut_cliente, count(*) AS total,
+ count(*) FILTER (WHERE i.estado='aceptado') AS aceptados,
+ count(*) FILTER (WHERE i.estado='aceptado' AND v.valor=1) AS insatisfechos,
+ count(*) FILTER (WHERE i.estado='aceptado' AND v.valor=2) AS medios,
+ count(*) FILTER (WHERE i.estado='aceptado' AND v.valor=3) AS satisfechos
+ FROM public.faro_informes i
+ LEFT JOIN public.faro_valoracion_informes v ON v.mensaje_id=i.mensaje_id
+ WHERE i.rut_cliente = ANY(%s)
+ GROUP BY i.rut_cliente
+"""
+REPORT_HISTORY_SQL = """
+ WITH recent AS (
+ SELECT i.rut_cliente, i.numero, i.cantidad, i.plan, i.estado,
+ i.creado_at, i.aceptado_at, v.valor, v.comentario, v.respondida_at, v.actualizada_at,
+ row_number() OVER (PARTITION BY i.rut_cliente ORDER BY i.numero DESC) AS rn
+ FROM public.faro_informes i
+ LEFT JOIN public.faro_valoracion_informes v ON v.mensaje_id=i.mensaje_id
+ WHERE i.rut_cliente = ANY(%s)
+ )
+ SELECT rut_cliente, numero::text AS numero, cantidad, plan, estado,
+ creado_at, aceptado_at, valor, comentario, respondida_at, actualizada_at
+ FROM recent WHERE rn <= %s ORDER BY rn, rut_cliente LIMIT %s
+"""
+
 CANDIDATE_SQL = f"SELECT {COLUMNAS} FROM faro_panel.leer_candidatos(%s,%s) ORDER BY id ASC"
 TAIL_SQL = "SELECT id FROM faro_panel.leer_candidatos(%s,%s) ORDER BY id ASC"
 
@@ -106,11 +135,12 @@ def _query(conn, sql, params, deadline):
 
 
 class RestrictedPanel:
-    def __init__(self, clientes, radar, *, connector=connect_postgres, valoraciones=False):
+    def __init__(self, clientes, radar, *, connector=connect_postgres, valoraciones=False, historial=False):
         self.clientes = clientes
         self.radar = radar
         self.connector = connector
         self.valoraciones = valoraciones
+        self.historial = historial
 
     @classmethod
     def from_settings(cls, settings, *, connector=connect_postgres):
@@ -119,7 +149,8 @@ class RestrictedPanel:
         if clientes.password == radar.password or settings.get("FARO_PROXY_SECRET") in (clientes.password, radar.password):
             raise SourceUnavailable("Las credenciales deben ser independientes")
         return cls(clientes, radar, connector=connector,
-                   valoraciones=settings.get("FARO_PANEL_VALORACIONES_INFORMES") == "1")
+                   valoraciones=settings.get("FARO_PANEL_VALORACIONES_INFORMES") == "1",
+                   historial=settings.get("FARO_PANEL_VALORACIONES_INFORMES") == "1")
 
     @contextmanager
     def _connection(self, db, table, deadline):
@@ -167,10 +198,26 @@ class RestrictedPanel:
             except Exception:
                 # No sustituir un fallo de permisos/conexión por ceros ni datos demo.
                 votos_informes = None
-        return summarize(clients[:CLIENT_CAP], alerts[:ALERT_CAP], [], now,
+        report_data = None
+        if self.historial:
+            try:
+                ids = [c["rut_empresa"] for c in clients[:CLIENT_CAP]]
+                with self._connection(self.clientes, "public.faro_informes", deadline) as conn:
+                    if conn.execute("SELECT pg_catalog.row_security_active('public.faro_valoracion_informes'::regclass) AS rls").fetchone().get("rls") is not True:
+                        raise SourceUnavailable("RLS de valoraciones no válida")
+                    counts = _query(conn, REPORT_COUNTS_SQL, (ids,), deadline)
+                    history = _query(conn, REPORT_HISTORY_SQL, (ids, REPORT_PER_CLIENT, REPORT_CAP), deadline)
+                report_data = (counts, history)
+            except Exception:
+                report_data = None
+        result = summarize(clients[:CLIENT_CAP], alerts[:ALERT_CAP], [], now,
                          limits={"clientes": len(clients) > CLIENT_CAP,
                                  "alertas": len(alerts) > ALERT_CAP,
                                  "valoraciones": False}, feedback_available=False, valoraciones_informes=votos_informes)
+        if report_data is not None:
+            from admin_faro import attach_report_history
+            attach_report_history(result, clients[:CLIENT_CAP], *report_data)
+        return result
 
     def snapshot(self):
         # Toda la paginación usa la misma transacción repeatable read; reutiliza

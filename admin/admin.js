@@ -5,6 +5,8 @@ const dates=new Intl.DateTimeFormat("es-CL",{dateStyle:"short",timeStyle:"short"
 const stateLabel={activo:"Activo",pendiente_activacion:"Pendiente",vencido:"Vencido",no_vigente:"No vigente",pendiente:"Pendiente",preparada:"Preparada",aceptada:"Aceptada SMTP",fallida:"Fallida",incierta:"Incierta",util:"Sí, interesa",no_corresponde:"No corresponde"};
 const reasons={producto:"Producto o servicio",ubicacion:"Ubicación / entrega",monto:"Monto",plazo:"Plazo",otro:"Otro"};
 const regions={1:"Tarapacá",2:"Antofagasta",3:"Atacama",4:"Coquimbo",5:"Valparaíso",6:"O’Higgins",7:"Maule",8:"Biobío",9:"Araucanía",10:"Los Lagos",11:"Aysén",12:"Magallanes",13:"Metropolitana",14:"Los Ríos",15:"Arica y Parinacota",16:"Ñuble"};
+const reportState={aceptado:"Aceptado SMTP",reservado:"Reservado",incierto:"Incierto",fallido:"Fallido"};
+const ratingLabel={1:"Insatisfecho",2:"Medianamente satisfecho",3:"Satisfecho"};
 let data, visible=[];
 const make=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;};
 const normalized=v=>String(v||"").normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
@@ -39,9 +41,46 @@ function openDetail(c){
  add("Monto mínimo",c.monto_min==null?"Sin límite":"$"+fmt.format(c.monto_min));add("Monto máximo",c.monto_max==null?"Sin límite":"$"+fmt.format(c.monto_max));
  add("Inicio",date(c.fecha_inicio));add("Fin",date(c.fecha_fin));add("Horarios",c.horarios_entrega?array(c.horarios_entrega):"Según plan (sin horario personalizado)",true);
  add("Consentimiento de alertas",c.acepta_alertas?"Sí":"No");add("Autorizado en piloto",c.piloto?"Sí":"No");
- add("Alertas aceptadas",fmt.format(c.aceptadas));add("Pendientes",fmt.format(c.pendientes));add("Última aceptación SMTP",date(c.ultima_aceptada),true);
- add("Valoraciones",data.valoraciones.disponible?fmt.format(c.valoraciones):"No habilitado");add("Útiles",data.valoraciones.disponible?fmt.format(c.utiles):"—");
- $("detail-body").replaceChildren(dl);$("detail").showModal();
+ add("Oportunidades aceptadas",fmt.format(c.aceptadas));add("Oportunidades pendientes",fmt.format(c.pendientes));add("Última aceptación SMTP",date(c.ultima_aceptada),true);
+ add("Valoraciones de oportunidades",data.valoraciones.disponible?fmt.format(c.valoraciones):"No habilitado");add("Útiles",data.valoraciones.disponible?fmt.format(c.utiles):"—");
+ const body=$("detail-body");body.replaceChildren(dl);renderReportHistory(body,c);
+ $("detail").showModal();
+}
+function renderReportHistory(body,c){
+ const section=make("section",null,"report-section");
+ section.append(make("h3","Informes y satisfacción"));
+ body.append(section);
+ const history=c.informes;
+ if(!data.historial_informes_disponible||!history){
+  section.append(make("p","Historial no disponible; el panel no pudo consultar la fuente autorizada.","sub"));return;
+ }
+ const counts=history.por_valor, rated=[1,2,3].reduce((n,v)=>n+(counts[v]||0),0);
+ const stats=make("div",null,"report-stats");
+ for(const [title,n] of [["Informes aceptados SMTP",history.aceptados],["Informes valorados",rated],["Sin valoración",history.aceptados-rated]]){
+  const stat=make("div",null,"report-stat");stat.append(make("span",title),make("strong",fmt.format(n)));stats.append(stat);
+ }
+ section.append(stats);
+ if(rated){
+  const breakdown=make("div",null,"report-breakdown");
+  const percent=new Intl.NumberFormat("es-CL",{style:"percent",maximumFractionDigits:1});
+  for(const v of [1,2,3])metric(breakdown,ratingLabel[v]+" · "+percent.format((counts[v]||0)/rated),counts[v]||0,rated,"rating-"+v);
+  section.append(breakdown);
+ }
+ if(!history.total){section.append(make("p","Este cliente aún no tiene informes registrados.","sub"));return}
+ const heading=make("h3","Historial de informes");
+ section.append(heading,make("p",fmt.format(history.recientes.length)+" de "+fmt.format(history.total)+" informes registrados"+(history.parcial?" · Vista parcial de los más recientes":"")+". Los informes sin respuesta no se cuentan en el semáforo.","sub"));
+ for(const r of history.recientes){
+  const item=make("article",null,"report-item"), head=make("div",null,"report-head");
+  head.append(make("strong","Informe N.° "+String(r.numero).padStart(6,"0")),make("span",reportState[r.estado]||"Estado no informado","pill "+(r.estado==="aceptado"?"aceptada":r.estado==="fallido"?"fallida":r.estado==="incierto"?"incierta":"preparada")));
+  item.append(head,make("p",date(r.aceptado_at||r.creado_at)+" · "+fmt.format(r.cantidad)+(r.cantidad===1?" oportunidad":" oportunidades")+" · "+plan(r.plan),"sub"));
+  if(ratingLabel[r.valor]){
+   item.append(make("p",ratingLabel[r.valor],"report-rating rating-"+r.valor));
+   item.append(make("p","Valoración: "+date(r.actualizada_at||r.respondida_at),"sub"));
+   if(r.comentario)item.append(make("p",r.comentario,"report-comment"));
+   else item.append(make("p","Sin comentario.","sub"));
+  }else item.append(make("p","Sin valoración registrada.","sub"));
+  section.append(item);
+ }
 }
 function metric(container,title,n,total,extraClass=""){
  const row=make("div",null,"metric");row.append(make("span",title),make("strong",fmt.format(n)));container.append(row);
@@ -73,7 +112,7 @@ function render(){
  }else if(!ratings.total){
   resumenInforme.textContent="Aún no hay informes valorados en esta ventana.";
  }else{
-  resumenInforme.textContent=fmt.format(ratings.total)+" informes valorados";
+  resumenInforme.textContent=fmt.format(ratings.total)+(ratings.total===1?" informe valorado":" informes valorados");
   const percent=new Intl.NumberFormat("es-CL",{style:"percent",maximumFractionDigits:1});
   for(const [v,name] of [[1,"Insatisfecho"],[2,"Medianamente satisfecho"],[3,"Satisfecho"]]){
    const n=ratings.por_valor[String(v)]||0;

@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from admin_faro import CLIENT_COLUMNS
 from admin_postgres import (Database, RestrictedPanel, SourceUnavailable, PROJECT_CLIENTES,
                             PROJECT_RADAR, ROLE_CLIENTES, ROLE_RADAR, CLIENT_SQL, ALERT_SQL,
-                            CANDIDATE_SQL, TAIL_SQL, RATINGS_SQL, json_value)
+                            CANDIDATE_SQL, TAIL_SQL, RATINGS_SQL, REPORT_COUNTS_SQL, REPORT_HISTORY_SQL, json_value)
 from laboratorio_faro import demo_rows
 
 NOW = datetime(2026, 12, 19, 0, tzinfo=timezone.utc)
@@ -195,3 +195,58 @@ class TestPostgres(TestCase):
         self.assertFalse(self.panel.valoraciones)
         enabled=RestrictedPanel.from_settings(dict(self.settings,FARO_PANEL_VALORACIONES_INFORMES="1"),connector=self.connector)
         self.assertTrue(enabled.valoraciones)
+
+    def test_history_only_accessible_with_explicit_role_and_isolated_clients(self):
+        self.panel.historial=True
+        clients=[dict(rut_empresa=r, nombre_empresa=r, estado="activo", plan="pro")
+                 for r in ("TEST-A","TEST-B","TEST-C")]
+        c, _=self.connection(ROLE_CLIENTES,{CLIENT_SQL:clients})
+        a, _=self.connection(ROLE_RADAR,{ALERT_SQL:[]})
+        reports=[
+            dict(rut_cliente="TEST-A",numero="1",cantidad=4,estado="aceptado",valor=3,
+                 comentario="<script>alert(1)</script>",mensaje_id="hidden-1",token_hash="hidden"),
+            dict(rut_cliente="TEST-B",numero="1",cantidad=1,estado="aceptado",valor=None)]
+        counts=[dict(rut_cliente="TEST-A",total=25,aceptados=23,insatisfechos=1,medios=2,satisfechos=4),
+                dict(rut_cliente="TEST-B",total=1,aceptados=1,insatisfechos=0,medios=0,satisfechos=0)]
+        h, _=self.connection(ROLE_CLIENTES,{REPORT_COUNTS_SQL:counts,REPORT_HISTORY_SQL:reports})
+        self.connector.side_effect=[c,a,h]
+        summary=self.panel.summary(NOW)
+        a,b,c=summary["clientes"]
+        self.assertTrue(summary["historial_informes_disponible"])
+        self.assertEqual(a["informes"]["aceptados"],23)
+        self.assertTrue(a["informes"]["parcial"])
+        self.assertEqual(a["informes"]["por_valor"],{"1":1,"2":2,"3":4})
+        self.assertEqual(a["informes"]["recientes"][0]["valor"],3)
+        self.assertEqual(b["informes"]["recientes"][0]["numero"],"1")
+        self.assertIsNone(b["informes"]["recientes"][0]["comentario"])
+        self.assertEqual(c["informes"]["total"],0)
+        self.assertNotIn("mensaje_id",a["informes"]["recientes"][0])
+        self.assertNotIn("token_hash",str(summary))
+        self.assertNotIn("rut_cliente",str(summary))
+        h.execute.assert_any_call(REPORT_HISTORY_SQL,(["TEST-A","TEST-B","TEST-C"],20,1000))
+        h.__exit__.assert_called_once()
+
+    def test_history_permission_failure_preserves_other_summary(self):
+        self.panel.historial=True
+        c, _=self.connection(ROLE_CLIENTES,{CLIENT_SQL:[]})
+        a, _=self.connection(ROLE_RADAR,{ALERT_SQL:[]})
+        def denied(_): raise PermissionError("secret")
+        h, _=self.connection(ROLE_CLIENTES,{REPORT_COUNTS_SQL:denied})
+        self.connector.side_effect=[c,a,h]
+        summary=self.panel.summary(NOW)
+        self.assertFalse(summary["historial_informes_disponible"])
+        self.assertNotIn("secret",str(summary))
+        self.assertEqual(summary["totales"]["total"],0)
+        self.assertNotIn(REPORT_HISTORY_SQL,[x.args[0] for x in h.execute.call_args_list])
+
+    def test_history_rls_failure_denies_queries(self):
+        self.panel.historial=True
+        c, _=self.connection(ROLE_CLIENTES,{CLIENT_SQL:[]})
+        a, _=self.connection(ROLE_RADAR,{ALERT_SQL:[]})
+        h, cur=self.connection(ROLE_CLIENTES,{REPORT_COUNTS_SQL:[]})
+        cur.fetchone.side_effect=[
+            dict(current_role=ROLE_CLIENTES,session_role=ROLE_CLIENTES,read_only="on",rls=True),
+            dict(rls=False)]
+        self.connector.side_effect=[c,a,h]
+        self.assertFalse(self.panel.summary(NOW)["historial_informes_disponible"])
+        self.assertNotIn(REPORT_COUNTS_SQL,[x.args[0] for x in h.execute.call_args_list])

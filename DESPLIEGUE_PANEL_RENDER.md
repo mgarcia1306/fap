@@ -183,3 +183,32 @@ Documentación oficial consultada:
 ### Candidato: semáforo por informe
 
 Mantener sin configurar `FARO_PANEL_VALORACIONES_INFORMES` (o en `0`) hasta aplicar y comprobar, en FARO, la migración de valoración por informe y la propuesta `faro_panel_valoraciones_informes_propuesto.sql` del PR #1 de faro-web. Tras autorización de despliegue, configurar exclusivamente `1` para habilitar la consulta agregada. Usa el rol PostgreSQL existente de clientes, solo `valor` y `respondida_at` con RLS. No consulta ni expone mensajes, clientes, token_hash o comentarios. No conceder acceso de escritura ni usar service_role. La valoración por oportunidad es independiente y queda sin cambios. La ventana de 30 días se basa en la primera respuesta; el conteo utiliza el último valor guardado. Cero respuestas válidas y fuente no disponible son estados diferentes. Si el módulo falla, el resto del resumen sigue operativo. Antes de activar, verificar el PR y los permisos con los tests aislados.
+
+### Ficha del cliente de solo lectura
+
+Con el mismo indicador `FARO_PANEL_VALORACIONES_INFORMES=1`, la ficha lee los
+informes de cada cliente y sus valoraciones (máximo 20 informes por cliente,
+1.000 en total por resumen, con aviso de vista parcial). Los totales y el
+semáforo individual incluyen todo el historial conservado, no sólo las filas
+visibles. Sólo los informes aceptados por SMTP se cuentan en el semáforo; los
+informes sin respuesta no se consideran insatisfacción. No se confunde un
+informe con una oportunidad. La pantalla distingue fallo de fuente y ausencia
+de registros. El historial es opcional: si falla, el resumen previo sigue
+funcionando. Se conserva la transacción de solo lectura y se comprueba RLS
+de las dos tablas. El navegador nunca recibe RUT, mensaje_id, hashes ni tokens
+de los informes; el comentario se inserta como texto.
+
+Migración autorizada en FARO (no en radar_faro):
+```sql
+GRANT SELECT (mensaje_id,rut_cliente,numero,cantidad,plan,estado,creado_at,aceptado_at)
+ON public.faro_informes TO faro_panel_clientes_ro;
+CREATE POLICY faro_panel_lectura_informes ON public.faro_informes
+FOR SELECT TO faro_panel_clientes_ro USING (true);
+GRANT SELECT (mensaje_id,comentario,actualizada_at)
+ON public.faro_valoracion_informes TO faro_panel_clientes_ro;
+```
+
+El permiso previo sobre valor y respondida_at y la política previa de
+valoraciones respondidas se conservan. No se concede SELECT de tabla completa
+ni escritura. No se requieren nuevos endpoints, cambios en Worker, planes,
+clientes, credenciales o procesos de entrega.

@@ -86,7 +86,7 @@ class TestRender(unittest.TestCase):
         status,headers,body=self.valid("/api/resumen")
         data=json.loads(body)
         self.assertEqual(status,200);self.assertTrue(data["demo"]);self.assertEqual(data["totales"]["total"],5)
-        self.assertEqual(data["valoraciones_informes"], {"disponible":True,"total":8,"por_valor":{"1":1,"2":2,"3":5}})
+        self.assertEqual(data["valoraciones_informes"], {"disponible":True,"total":1,"por_valor":{"1":0,"2":0,"3":1}})
         self.assertIn(b"Satisfacci",self.valid("/")[2])
         self.assertNotIn(SECRET.encode(),body)
         self.assertNotIn("Access-Control-Allow-Origin",headers)
